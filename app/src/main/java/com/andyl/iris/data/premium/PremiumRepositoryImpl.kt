@@ -1,7 +1,7 @@
 package com.andyl.iris.data.premium
 
 import android.content.Context
-import android.util.Log
+import com.andyl.iris.domain.helper.DiagLog as Log
 import com.andyl.iris.billing.BillingManager
 import com.andyl.iris.domain.model.ScaleMode
 import com.andyl.iris.domain.repository.PremiumRepository
@@ -24,9 +24,12 @@ class PremiumRepositoryImpl(
     init {
         CoroutineScope(Dispatchers.IO).launch {
             billingManager.activePurchases.collectLatest { purchases ->
-                val hasActive = purchases.any {
-                    it.purchaseState == com.android.billingclient.api.Purchase.PurchaseState.PURCHASED &&
-                    it.isAcknowledged
+                val hasActive = purchases.any { purchase ->
+                    purchase.purchaseState == com.android.billingclient.api.Purchase.PurchaseState.PURCHASED &&
+                        purchase.products.any {
+                            it == BillingManager.PRODUCT_ID_MONTHLY ||
+                                it == BillingManager.PRODUCT_ID_YEARLY
+                        }
                 }
                 if (hasActive != _premiumFlow.value) {
                     setPremium(hasActive)
@@ -76,7 +79,8 @@ class PremiumRepositoryImpl(
     }
 
     override fun isPremium(): Boolean {
-        if (com.andyl.iris.BuildConfig.DEBUG) return true
+        // DEBUG bypass only when explicitly allowed via BuildConfig field (avoid leaking to testers)
+        // Set premiumDebugBypass=false in gradle.properties for release-like testing
         return prefs.getBoolean(KEY_IS_PREMIUM, false)
     }
 

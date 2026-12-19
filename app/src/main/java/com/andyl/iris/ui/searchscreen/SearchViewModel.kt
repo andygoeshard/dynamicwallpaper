@@ -1,6 +1,6 @@
 package com.andyl.iris.ui.searchscreen
 
-import android.util.Log
+import com.andyl.iris.domain.helper.DiagLog as Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.andyl.iris.domain.model.PredefinedPacks
@@ -9,6 +9,7 @@ import com.andyl.iris.domain.model.Weather
 import com.andyl.iris.domain.model.TimeOfDay
 import com.andyl.iris.domain.model.ImageResult
 import com.andyl.iris.domain.repository.ImageRepository
+import com.andyl.iris.domain.usecase.contract.InstallMode
 import com.andyl.iris.domain.usecase.contract.InstallPredefinedPackUseCase
 import com.andyl.iris.domain.usecase.impl.DownloadWallpaperUseCase
 import com.andyl.iris.ui.event.WallpaperEvent
@@ -25,6 +26,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.FlowPreview
 
+import com.andyl.iris.R
 import com.andyl.iris.data.database.entity.FavoriteImage
 import com.andyl.iris.domain.model.DownloadStatus
 import com.andyl.iris.domain.model.DownloadTask
@@ -33,6 +35,7 @@ import com.andyl.iris.domain.repository.FavoriteRepository
 import com.andyl.iris.domain.repository.LocalImageRepository
 import com.andyl.iris.domain.repository.UserPreferencesRepository
 import com.andyl.iris.domain.helper.LiveTarget
+import com.andyl.iris.domain.helper.VideoStorage
 import com.andyl.iris.domain.helper.LiveTargetStore
 import com.andyl.iris.domain.repository.WallpaperRepository
 import com.andyl.iris.domain.model.WallpaperId
@@ -285,7 +288,12 @@ class SearchViewModel(
         }
     }
 
-    fun installPack(suggestedPack: SuggestedPack, targetId: String? = null, onSuccess: () -> Unit) {
+    fun installPack(
+        suggestedPack: SuggestedPack,
+        targetId: String? = null,
+        mode: InstallMode = InstallMode.MERGE,
+        onSuccess: () -> Unit
+    ) {
         val predefinedPack = PredefinedPacks.packs.find { it.id == suggestedPack.id } ?: return
         
         // Prevent double installation of the same pack
@@ -296,8 +304,16 @@ class SearchViewModel(
         val currentPreviews = _uiState.value.previewFullUrls
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, showPackSelectionDialog = false, error = null) }
-            installPredefinedPackUseCase(predefinedPack, targetId, currentPreviews)
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    showPackSelectionDialog = false,
+                    showInstallModeDialog = false,
+                    pendingTargetPackId = null,
+                    error = null
+                )
+            }
+            installPredefinedPackUseCase(predefinedPack, targetId, currentPreviews, mode)
                 .onSuccess {
                     _uiState.update { it.copy(isLoading = false, currentPack = null, successMessage = "Pack installed successfully!") }
                     wallpaperViewModel.onEvent(WallpaperEvent.OnLoadInitialConfig)
@@ -312,8 +328,37 @@ class SearchViewModel(
     fun onLongPressInstall() {
         viewModelScope.launch {
             val packs = wallpaperViewModel.uiState.value.availablePacks
-            _uiState.update { it.copy(showPackSelectionDialog = true, availablePacks = packs) }
+            _uiState.update {
+                it.copy(
+                    showPackSelectionDialog = true,
+                    showInstallModeDialog = false,
+                    pendingTargetPackId = null,
+                    availablePacks = packs
+                )
+            }
         }
+    }
+
+    fun onTargetPackSelected(packId: String) {
+        _uiState.update {
+            it.copy(
+                showPackSelectionDialog = false,
+                pendingTargetPackId = packId,
+                showInstallModeDialog = true
+            )
+        }
+    }
+
+    fun dismissInstallMode() {
+        _uiState.update { it.copy(showInstallModeDialog = false, pendingTargetPackId = null) }
+    }
+
+    fun confirmInstallMode(mode: InstallMode, onSuccess: () -> Unit) {
+        val state = _uiState.value
+        val pack = state.currentPack ?: return
+        val target = state.pendingTargetPackId
+        _uiState.update { it.copy(showInstallModeDialog = false) }
+        installPack(pack, targetId = target, mode = mode, onSuccess = onSuccess)
     }
 
     fun applyLocalVideo(image: ImageResult, context: android.content.Context) {
@@ -322,28 +367,19 @@ class SearchViewModel(
             runCatching {
                 val isContentUri = image.urlFull.startsWith("content://")
                 val videoPath = if (isContentUri) {
-                    val dir = java.io.File(context.filesDir, "live_video").apply { mkdirs() }
-                    // Keep the original extension (gifs would otherwise be
-                    // misnamed .mp4).
-                    val ext = context.contentResolver.query(
+                    VideoStorage.copyPickedVideo(
+                        context,
                         android.net.Uri.parse(image.urlFull),
-                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null
-                    )?.use { c ->
-                        if (c.moveToFirst()) {
-                            c.getString(0)?.substringAfterLast('.', "")?.lowercase()?.take(5)
-                        } else null
-                    }
-                    val out = java.io.File(dir, "local_${System.currentTimeMillis()}.${ext?.ifEmpty { null } ?: "mp4"}")
-                    context.contentResolver.openInputStream(android.net.Uri.parse(image.urlFull))?.use { input ->
-                        out.outputStream().use { o -> input.copyTo(o) }
-                    } ?: throw Exception("No se pudo leer el video")
-                    out.absolutePath
+                        "local"
+                    ) ?: throw Exception("No se pudo leer el video")
                 } else {
                     image.urlFull
                 }
+                Log.i("LIVE_VIDEO_PICK", "Local video selected: $videoPath (source=${image.urlFull})")
 
                 preferencesRepository.setLiveVideoPath(videoPath)
                 preferencesRepository.setLiveVideoEnabled(true)
+                preferencesRepository.setLiveVideoManual(true)
                 preferencesRepository.setActiveVideoPackId(null)
                 LiveTargetStore.write(context, LiveTarget(isVideo = true, path = videoPath))
 
@@ -368,7 +404,13 @@ class SearchViewModel(
     }
 
     fun dismissPackSelection() {
-        _uiState.update { it.copy(showPackSelectionDialog = false) }
+        _uiState.update {
+            it.copy(
+                showPackSelectionDialog = false,
+                showInstallModeDialog = false,
+                pendingTargetPackId = null
+            )
+        }
     }
 
     fun selectImage(image: ImageResult?) {
@@ -395,13 +437,24 @@ class SearchViewModel(
         cropY: Float? = null,
         cropScale: Float? = null
     ) {
-        val slot = _uiState.value.activeSlot ?: return
+        val slot = _uiState.value.activeSlot
+        if (slot == null) {
+            _uiState.update {
+                it.copy(error = context.getString(R.string.select_slot_first))
+            }
+            return
+        }
 
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
 
-            // 1. Get the source path (download if remote)
-            val sourcePath = if (image.provider == "local") {
+            // 1. Get the source path (download only if it is actually remote)
+            val isLocalSource = image.provider == "local" ||
+                image.provider == "localvideo" ||
+                image.urlFull.startsWith("content://") ||
+                image.urlFull.startsWith("file://") ||
+                image.urlFull.startsWith("/")
+            val sourcePath = if (isLocalSource) {
                 image.urlFull
             } else {
                 val downloadResult = downloadUseCase.execute(

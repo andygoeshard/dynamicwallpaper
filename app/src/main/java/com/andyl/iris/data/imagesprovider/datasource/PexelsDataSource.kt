@@ -8,11 +8,11 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.statement.HttpResponse
-import android.util.Log
+import com.andyl.iris.domain.helper.DiagLog as Log
 
 class PexelsRemoteDataSource(private val client: HttpClient) {
 
-    private val ACCESS_KEY = "ZRCMOMjMmu7CwGOApCse2ADHB1xpNhNjzCFbZXqUiy52Z0knB2WX2lO7"
+    private val ACCESS_KEY = com.andyl.iris.BuildConfig.PEXELS_KEY
     private val BASE_URL = "https://api.pexels.com/v1"
 
     suspend fun searchPhotos(query: String, perPage: Int = 30): Result<PexelsResponse> = runCatching {

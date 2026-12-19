@@ -56,7 +56,10 @@ fun StatsScreen(onBack: () -> Unit) {
         activePack = packs.find { it.id == activeId }
         rulesCount = runCatching {
             val config = repository.getWallpaperConfig(activeId)
-            config.rules.size + config.dailyRules.size + config.fixedTimeRules.size
+            config.rules.count { it.wallpaperId.value.isNotBlank() } +
+                config.dailyRules.values.count { it.isNotBlank() } +
+                config.fixedTimeRules.values.count { it.isNotBlank() } +
+                config.temperatureRules.values.count { it.isNotBlank() }
         }.getOrDefault(0)
         useWallpaperBackground = repository.getUseWallpaperBackground()
         lastAppliedWallpaper = repository.getLastAppliedWallpaper()
@@ -79,7 +82,7 @@ fun StatsScreen(onBack: () -> Unit) {
         enabled = useWallpaperBackground
     ) {
     Scaffold(
-        modifier = Modifier.statusBarsPadding().navigationBarsPadding(),
+        contentWindowInsets = WindowInsets.safeDrawing,
         containerColor = Color.Transparent,
         topBar = {
             TopAppBar(

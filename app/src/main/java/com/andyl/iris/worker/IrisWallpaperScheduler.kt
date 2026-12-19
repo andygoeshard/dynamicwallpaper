@@ -10,14 +10,15 @@ import java.util.concurrent.TimeUnit
 object IrisWallpaperScheduler {
     private const val WORK_NAME = "dynamic_wallpaper_worker"
 
-    /** Interval <= 0 means "off": the periodic worker is cancelled. */
+    /** Interval <= 0 means "off": the periodic worker is cancelled. Enforces 15min minimum. */
     fun schedule(context: Context, intervalMinutes: Int = 60) {
         if (intervalMinutes <= 0) {
             cancel(context)
             return
         }
+        val safeInterval = intervalMinutes.coerceAtLeast(15)
         val request = PeriodicWorkRequestBuilder<IrisWallpaperWorker>(
-            intervalMinutes.toLong(), TimeUnit.MINUTES,
+            safeInterval.toLong(), TimeUnit.MINUTES,
             15, TimeUnit.MINUTES
         )
             .setConstraints(

@@ -21,8 +21,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -87,6 +87,7 @@ import com.andyl.iris.ui.components.PackSelectorSection
 import com.andyl.iris.ui.components.PremiumUpsellSheet
 import com.andyl.iris.ui.components.TemperatureRuleSection
 import com.andyl.iris.ui.components.RatingDialog
+import com.andyl.iris.ui.components.openLiveWallpaperPicker
 import com.andyl.iris.ui.components.WeatherSection
 import com.andyl.iris.ui.event.WallpaperEvent
 import com.andyl.iris.ui.theme.LocalReduceAnimations
@@ -110,6 +111,8 @@ fun DynamicWallpaperScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
+    val undoMessage = stringResource(R.string.undo_message)
+    val undoAction = stringResource(R.string.undo_action)
     val premiumRepository = koinInject<PremiumRepository>()
     val userPreferencesRepository = koinInject<UserPreferencesRepository>()
     val scope = rememberCoroutineScope()
@@ -141,8 +144,8 @@ fun DynamicWallpaperScreen(
     LaunchedEffect(state.pendingUndoUri) {
         state.pendingUndoUri?.let {
             val result = snackbarHostState.showSnackbar(
-                message = context.getString(R.string.undo_message),
-                actionLabel = context.getString(R.string.undo_action),
+                message = undoMessage,
+                actionLabel = undoAction,
                 duration = SnackbarDuration.Long
             )
             if (result == SnackbarResult.ActionPerformed) {
@@ -216,6 +219,46 @@ fun DynamicWallpaperScreen(
         )
     }
 
+    if (state.showLiveWallpaperPrompt) {
+        AlertDialog(
+            onDismissRequest = {
+                viewModel.onEvent(WallpaperEvent.OnDismissLiveWallpaperPrompt)
+            },
+            title = {
+                Text(
+                    text = stringResource(R.string.live_prompt_title),
+                    fontWeight = FontWeight.ExtraBold
+                )
+            },
+            text = {
+                Text(text = stringResource(R.string.live_prompt_text))
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.onEvent(WallpaperEvent.OnDismissLiveWallpaperPrompt)
+                        openLiveWallpaperPicker(context)
+                    },
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.live_prompt_activate),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.onEvent(WallpaperEvent.OnDismissLiveWallpaperPrompt)
+                    }
+                ) {
+                    Text(stringResource(R.string.live_prompt_later))
+                }
+            }
+        )
+    }
+
     if (state.showRatingDialog) {
         RatingDialog(
             onDismiss = { viewModel.onEvent(WallpaperEvent.OnDismissRatingDialog) },
@@ -228,7 +271,7 @@ fun DynamicWallpaperScreen(
         enabled = state.useWallpaperBackground
     ) {
     Scaffold(
-        modifier = Modifier.statusBarsPadding(),
+        contentWindowInsets = WindowInsets.safeDrawing,
         containerColor = Color.Transparent,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -285,7 +328,6 @@ fun DynamicWallpaperScreen(
                     CyberpunkBox(
                         modifier = Modifier
                             .padding(16.dp)
-                            .navigationBarsPadding()
                             .fillMaxWidth(),
                         borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
                         useRounded = true
@@ -341,7 +383,7 @@ fun DynamicWallpaperScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = padding.calculateTopPadding())
+                .padding(padding)
             ) {
                 PackSelectorSection(
                     state = state,
@@ -399,7 +441,6 @@ fun DynamicWallpaperScreen(
                                             isExpanded = true,
                                             onToggleExpand = {},
                                             onEvent = { viewModel.onEvent(it) },
-                                            onNavigateToSearch = onNavigateToSearch,
                                             onUpsellClick = { showUpsellSheet = true }
                                         )
                                     })
@@ -471,7 +512,6 @@ fun DynamicWallpaperScreen(
                         isExpanded = true,
                         onToggleExpand = {},
                         onEvent = { viewModel.onEvent(it) },
-                        onNavigateToSearch = onNavigateToSearch,
                         onUpsellClick = { showUpsellSheet = true }
                     )
                 }

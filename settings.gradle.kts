@@ -19,5 +19,10 @@ dependencyResolutionManagement {
     }
 }
 
+// Variables unificadas desde gradle.properties (single source of truth)
+// Accesibles también en app/build.gradle.kts via providers.gradleProperty("appVersionCode"/"appVersionName")
+val appVersionCode: String = providers.gradleProperty("appVersionCode").get()
+val appVersionName: String = providers.gradleProperty("appVersionName").get()
+
 rootProject.name = "dynamicwallpaper"
 include(":app")

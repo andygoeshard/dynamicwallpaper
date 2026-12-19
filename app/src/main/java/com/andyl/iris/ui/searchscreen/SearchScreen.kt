@@ -1,9 +1,9 @@
 package com.andyl.iris.ui.searchscreen
 
-import android.Manifest
-import android.os.Build
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
@@ -41,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.andyl.iris.R
 import com.andyl.iris.domain.model.ImageResult
+import com.andyl.iris.domain.usecase.contract.InstallMode
 import com.andyl.iris.domain.repository.PremiumRepository
 import com.andyl.iris.ui.searchscreen.components.DownloadStatusSection
 import com.andyl.iris.ui.searchscreen.components.LocalImageThumbnail
@@ -75,6 +77,7 @@ fun SearchScreen(
     val premiumRepository: PremiumRepository = koinInject()
     var showUpsellSheet by remember { mutableStateOf(false) }
     var previewImageUrl by remember { mutableStateOf<String?>(null) }
+    var showReplaceConfirm by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -89,23 +92,32 @@ fun SearchScreen(
         viewModel.wallpaperViewModel.loadFeaturedPacks()
     }
 
-    // Permission handling for local gallery (images + videos)
-    val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
-    } else {
-        arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-    }
-
-    val launcher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { grants ->
-        if (grants.values.any { it }) {
-            viewModel.refreshLocalImages()
+    // No READ_MEDIA_* permissions: user gallery media is picked through the
+    // Android system photo picker. The local grid only shows Iris-owned media.
+    val photoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        uri?.let {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    it, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+            viewModel.selectImage(
+                ImageResult(
+                    id = it.toString(),
+                    urlSmall = it.toString(),
+                    urlFull = it.toString(),
+                    provider = "local",
+                    alt = "Local Image"
+                )
+            )
         }
     }
 
     LaunchedEffect(Unit) {
-        launcher.launch(permissions)
+        viewModel.refreshLocalImages()
     }
 
     LaunchedEffect(state.error, state.successMessage) {
@@ -120,7 +132,7 @@ fun SearchScreen(
     }
 
     // LOCAL BACK NAVIGATION MANAGEMENT
-    BackHandler(enabled = previewImageUrl != null || state.selectedImage != null || searchQuery.isNotEmpty() || state.currentPack != null || state.activeSlot != null || state.showPackSelectionDialog || state.showDownloads) {
+    BackHandler(enabled = previewImageUrl != null || state.selectedImage != null || searchQuery.isNotEmpty() || state.currentPack != null || state.activeSlot != null || state.showPackSelectionDialog || state.showInstallModeDialog || state.showDownloads) {
         if (previewImageUrl != null) {
             previewImageUrl = null
         } else if (state.selectedImage != null) {
@@ -129,6 +141,8 @@ fun SearchScreen(
             viewModel.onSearchQueryChanged("")
         } else if (state.showDownloads) {
             viewModel.toggleDownloads(false)
+        } else if (state.showInstallModeDialog) {
+            viewModel.dismissInstallMode()
         } else if (state.showPackSelectionDialog) {
             viewModel.dismissPackSelection()
         } else if (state.activeSlot != null) {
@@ -139,6 +153,7 @@ fun SearchScreen(
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = Color.Transparent
     ) { padding ->
@@ -351,6 +366,30 @@ fun SearchScreen(
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                                     )
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                    OutlinedButton(
+                                        onClick = {
+                                            photoPicker.launch(
+                                                PickVisualMediaRequest(
+                                                    ActivityResultContracts.PickVisualMedia.ImageOnly
+                                                )
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.PhotoLibrary,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = stringResource(R.string.local_pick_system_photo),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                     if (state.localImages.isEmpty()) {
                                         Box(
                                             modifier = Modifier.fillMaxSize(),
@@ -523,7 +562,7 @@ fun SearchScreen(
                                         onAddCustomTime = {
                                             val calendar = java.util.Calendar.getInstance()
                                             android.app.TimePickerDialog(context, { _, hour, minute ->
-                                                val timeStr = String.format("%02d:%02d", hour, minute)
+                                                val timeStr = String.format(java.util.Locale.ROOT, "%02d:%02d", hour, minute)
                                                 viewModel.selectSlot(WallpaperSlot(null, null, null, timeStr, "Override: $timeStr"))
                                             }, calendar.get(java.util.Calendar.HOUR_OF_DAY), calendar.get(java.util.Calendar.MINUTE), true).show()
                                         },
@@ -574,9 +613,7 @@ fun SearchScreen(
                                     shape = RoundedCornerShape(16.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                                     onClick = { 
-                                        viewModel.installPack(state.currentPack!!, targetId = pack.id) {
-                                            onNavigateHome()
-                                        }
+                                        viewModel.onTargetPackSelected(pack.id)
                                     }
                                 ) {
                                     Row(
@@ -605,6 +642,107 @@ fun SearchScreen(
                         }
                     },
                     shape = RoundedCornerShape(32.dp),
+                    containerColor = MaterialTheme.colorScheme.surface
+                )
+            }
+
+            if (state.showInstallModeDialog) {
+                AlertDialog(
+                    onDismissRequest = { viewModel.dismissInstallMode() },
+                    title = {
+                        Text(
+                            text = stringResource(R.string.install_mode_title),
+                            fontWeight = FontWeight.Black
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                text = stringResource(R.string.install_mode_desc),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = {
+                                    viewModel.confirmInstallMode(InstallMode.MERGE) {
+                                        onNavigateHome()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Column(horizontalAlignment = Alignment.Start) {
+                                    Text(
+                                        text = stringResource(R.string.install_mode_merge),
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.install_mode_merge_desc),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { showReplaceConfirm = true },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Column(horizontalAlignment = Alignment.Start) {
+                                    Text(
+                                        text = stringResource(R.string.install_mode_replace),
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.install_mode_replace_desc),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {},
+                    dismissButton = {
+                        TextButton(onClick = { viewModel.dismissInstallMode() }) {
+                            Text(stringResource(R.string.cancel), color = MaterialTheme.colorScheme.error)
+                        }
+                    },
+                    shape = RoundedCornerShape(32.dp),
+                    containerColor = MaterialTheme.colorScheme.surface
+                )
+            }
+
+            if (showReplaceConfirm) {
+                AlertDialog(
+                    onDismissRequest = { showReplaceConfirm = false },
+                    title = {
+                        Text(
+                            text = stringResource(R.string.replace_confirm_title),
+                            fontWeight = FontWeight.Black
+                        )
+                    },
+                    text = { Text(stringResource(R.string.replace_confirm_text)) },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                showReplaceConfirm = false
+                                viewModel.confirmInstallMode(InstallMode.REPLACE) {
+                                    onNavigateHome()
+                                }
+                            }
+                        ) {
+                            Text(
+                                text = stringResource(R.string.replace_confirm_button),
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showReplaceConfirm = false }) {
+                            Text(stringResource(R.string.cancel))
+                        }
+                    },
+                    shape = RoundedCornerShape(28.dp),
                     containerColor = MaterialTheme.colorScheme.surface
                 )
             }

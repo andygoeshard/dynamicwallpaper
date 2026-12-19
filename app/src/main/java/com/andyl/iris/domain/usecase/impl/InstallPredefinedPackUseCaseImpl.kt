@@ -1,6 +1,6 @@
 package com.andyl.iris.domain.usecase.impl
 
-import android.util.Log
+import com.andyl.iris.domain.helper.DiagLog as Log
 import com.andyl.iris.domain.model.PredefinedPack
 import com.andyl.iris.domain.model.PredefinedRule
 import com.andyl.iris.domain.model.PredefinedDailyRule
@@ -15,12 +15,15 @@ import com.andyl.iris.domain.model.ScaleMode
 import com.andyl.iris.domain.repository.UserPreferencesRepository
 import com.andyl.iris.domain.repository.ImageRepository
 import com.andyl.iris.domain.usecase.contract.ApplyDynamicWallpaperUseCase
+import com.andyl.iris.domain.usecase.contract.InstallMode
 import com.andyl.iris.domain.usecase.contract.InstallPredefinedPackUseCase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 
 import com.andyl.iris.domain.helper.AlarmHelper
@@ -43,9 +46,10 @@ class InstallPredefinedPackUseCaseImpl(
     private val mutex = Mutex()
 
     override suspend fun invoke(
-        pack: PredefinedPack, 
+        pack: PredefinedPack,
         targetPackId: String?,
-        overrideUrls: List<String?>?
+        overrideUrls: List<String?>?,
+        mode: InstallMode
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             Log.d("IRIS_VAR", "==================================================")
@@ -67,6 +71,10 @@ class InstallPredefinedPackUseCaseImpl(
                 masterPoolResult.getOrNull()?.shuffled() ?: emptyList()
             } else emptyList()
             
+            if (pack.isGallery) {
+                return@withContext installGalleryPack(pack, targetPackId, mode)
+            }
+
             var poolIdx = 0
 
             suspend fun getUniqueImage(query: String, overrideUrl: String?): String? {
@@ -146,26 +154,27 @@ class InstallPredefinedPackUseCaseImpl(
 
             if (allToGet.isEmpty()) return@withContext Result.failure(Exception("Failed to acquire unique images"))
 
-            if (pack.isGallery) {
-                return@withContext installGalleryPack(pack, targetPackId)
-            }
-
             val taskId = "install_${pack.id}_${System.currentTimeMillis()}"
             var downloadedCount = 0
             val failedUrls = mutableListOf<String>()
+            val downloadMutex = Mutex()
+            // Avoid opening dozens of simultaneous HTTP connections and
+            // holding all image bytes in memory on low-end devices.
+            val downloadSemaphore = Semaphore(4)
 
             val downloadedFiles = allToGet.map { url ->
                 async {
                     val fileName = "iris_v_${url.hashCode()}"
-                    val result = downloadUseCase.execute(url, fileName)
-                    val file = result.getOrNull()
-                    
-                    synchronized(this) {
+                    val file = downloadSemaphore.withPermit {
+                        downloadUseCase.execute(url, fileName).getOrNull()
+                    }
+
+                    downloadMutex.withLock {
                         downloadedCount++
                         if (file == null) {
                             failedUrls.add(url)
                         }
-                        
+
                         downloadRepository.updateTask(DownloadTask(
                             id = taskId,
                             packName = pack.name,
@@ -203,32 +212,32 @@ class InstallPredefinedPackUseCaseImpl(
             val newDRules = dailyRulesToDownload.mapNotNull { r -> downloadedFiles[r.imageUrl]?.let { p -> r.dayName to p } }.toMap()
             val newFRules = fixedRulesToDownload.mapNotNull { r -> downloadedFiles[r.imageUrl]?.let { p -> r.time to p } }.toMap()
 
-            val finalConfig = if (existing != null) {
-                existing.copy(
-                    rules = newWRules.ifEmpty { existing.rules },
-                    dailyRules = existing.dailyRules + newDRules,
-                    fixedTimeRules = existing.fixedTimeRules + newFRules
-                )
-            } else {
-                val newId = "pack_${pack.id}_${System.currentTimeMillis()}"
-                WallpaperConfig(
-                    id = newId,
-                    name = pack.name,
-                    updateIntervalMinutes = 15,
-                    rules = newWRules,
-                    dailyRules = newDRules,
-                    fixedTimeRules = newFRules,
-                    enabledWeathers = Weather.all().toSet(),
-                    activePackId = newId,
-                    scaleMode = ScaleMode.CROP
-                )
+            val buildResult = InstallConfigBuilder.build(
+                existing = existing,
+                newPackId = existing?.id ?: "pack_${pack.id}_${System.currentTimeMillis()}",
+                pack = pack,
+                newWeatherRules = newWRules,
+                newDailyRules = newDRules,
+                newFixedRules = newFRules,
+                mode = mode
+            )
+            val finalConfig = buildResult.config
+            val effectiveMode = buildResult.effectiveMode
+
+            // Fixed-time alarms are pack-aware. On REPLACE, remove the old
+            // pack alarms before scheduling the new set.
+            if (existing != null && effectiveMode == InstallMode.REPLACE) {
+                existing.fixedTimeRules.keys.forEach {
+                    AlarmHelper.cancelFixedTimeAlarm(context, it, finalConfig.id)
+                }
+            }
+            finalConfig.fixedTimeRules.keys.forEach {
+                AlarmHelper.scheduleFixedTimeAlarm(context, it, finalConfig.id)
             }
 
             preferencesRepository.setWallpaperConfig(finalConfig)
             preferencesRepository.setActivePackId(finalConfig.id)
             applyUseCase(finalConfig.id)
-
-            finalConfig.fixedTimeRules.keys.forEach { AlarmHelper.scheduleFixedTimeAlarm(context, it) }
             
             Log.d("IRIS_VAR", "✅ SUCCESS: Installed ${usedIds.size} unique images from 3 providers.")
             Log.d("IRIS_VAR", "==================================================")
@@ -243,34 +252,31 @@ class InstallPredefinedPackUseCaseImpl(
     private fun buildWeatherTimeQuery(base: String, weather: Weather, time: TimeOfDay) = 
         if (base.isEmpty()) "${weather.queryTerm} ${time.queryTerm}" else "$base ${weather.queryTerm} ${time.queryTerm}"
 
-    private suspend fun installGalleryPack(pack: PredefinedPack, targetPackId: String?): Result<Unit> =
+    private suspend fun installGalleryPack(
+        pack: PredefinedPack,
+        targetPackId: String?,
+        mode: InstallMode
+    ): Result<Unit> =
         withContext(Dispatchers.IO) {
             try {
                 val galleryUri = "gallery://random"
                 val rules = Weather.all().flatMap { w -> TimeOfDay.entries.map { t -> WallpaperRule(w, t, WallpaperId(galleryUri)) } }
                 val existing = targetPackId?.let { preferencesRepository.getWallpaperConfig(it) }
 
-                val finalConfig = if (existing != null) {
-                    existing.copy(
-                        name = pack.name,
-                        rules = rules,
-                        dailyRules = emptyMap(),
-                        fixedTimeRules = emptyMap(),
-                        enabledWeathers = Weather.all().toSet()
-                    )
-                } else {
-                    val newId = "pack_${pack.id}_${System.currentTimeMillis()}"
-                    WallpaperConfig(
-                        id = newId,
-                        name = pack.name,
-                        updateIntervalMinutes = 15,
-                        rules = rules,
-                        dailyRules = emptyMap(),
-                        fixedTimeRules = emptyMap(),
-                        enabledWeathers = Weather.all().toSet(),
-                        activePackId = newId,
-                        scaleMode = ScaleMode.CROP
-                    )
+                val buildResult = InstallConfigBuilder.build(
+                    existing = existing,
+                    newPackId = existing?.id ?: "pack_${pack.id}_${System.currentTimeMillis()}",
+                    pack = pack,
+                    newWeatherRules = rules,
+                    newDailyRules = emptyMap(),
+                    newFixedRules = emptyMap(),
+                    mode = mode
+                )
+                val finalConfig = buildResult.config
+                if (existing != null && buildResult.effectiveMode == InstallMode.REPLACE) {
+                    existing.fixedTimeRules.keys.forEach {
+                        AlarmHelper.cancelFixedTimeAlarm(context, it, finalConfig.id)
+                    }
                 }
 
                 preferencesRepository.setWallpaperConfig(finalConfig)

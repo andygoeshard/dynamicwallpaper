@@ -102,9 +102,14 @@ interface UserPreferencesRepository {
     suspend fun setLiveVideoPath(path: String?)
     suspend fun getLiveVideoEnabled(): Boolean
     suspend fun setLiveVideoEnabled(enabled: Boolean)
+    suspend fun getLiveVideoManual(): Boolean
+    suspend fun setLiveVideoManual(manual: Boolean)
     suspend fun getLiveStaticPath(): String?
     suspend fun setLiveStaticPath(path: String?)
     suspend fun setActiveVideoPackId(packId: String?)
+
+    /** Every media URI/path referenced by any wallpaper rule of any pack. */
+    suspend fun getReferencedMediaPaths(): Set<String>
 
     suspend fun getHomeSectionsOrder(): List<String>
     suspend fun setHomeSectionsOrder(order: List<String>)

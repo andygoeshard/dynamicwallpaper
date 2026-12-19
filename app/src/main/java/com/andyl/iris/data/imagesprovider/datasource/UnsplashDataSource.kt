@@ -8,11 +8,11 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.statement.HttpResponse
-import android.util.Log
+import com.andyl.iris.domain.helper.DiagLog as Log
 
 class UnsplashRemoteDataSource(private val client: HttpClient) {
 
-    private val ACCESS_KEY = "HGwYWODpC40PFOh4hfaTEDEPmYjEHbyD4JCkaU4px6o"
+    private val ACCESS_KEY = com.andyl.iris.BuildConfig.UNSPLASH_KEY
     private val BASE_URL = "https://api.unsplash.com"
 
     suspend fun searchPhotos(query: String, page: Int = 1): Result<UnsplashResponse> = runCatching {

@@ -5,7 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import android.util.Log
+import com.andyl.iris.domain.helper.DiagLog as Log
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.statement.HttpResponse
@@ -28,6 +28,10 @@ class DownloadWallpaperUseCase(private val client: HttpClient, private val conte
             }
             
             val bytes = response.readBytes()
+            if (bytes.size > MAX_IMAGE_BYTES) {
+                Log.e("DownloadWallpaper", "Image too large (${bytes.size} bytes), skipping")
+                return@withContext Result.failure(Exception("Image too large"))
+            }
 
             val folder = File(context.filesDir, "wallpapers")
             if (!folder.exists()) {
@@ -49,6 +53,10 @@ class DownloadWallpaperUseCase(private val client: HttpClient, private val conte
             Log.e("DownloadWallpaper", "Error downloading wallpaper", e)
             Result.failure(e)
         }
+    }
+
+    private companion object {
+        const val MAX_IMAGE_BYTES = 30 * 1024 * 1024
     }
 
     private fun saveToGallery(bytes: ByteArray, displayName: String) {

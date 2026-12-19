@@ -24,6 +24,12 @@ interface ImageCacheDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertImages(images: List<CachedImage>)
 
+    @Query("DELETE FROM cached_images WHERE `query` = :query AND imageId IN (:imageIds)")
+    suspend fun deleteByQueryAndIds(query: String, imageIds: List<String>)
+
     @Query("DELETE FROM cached_images WHERE timestamp < :expiryTime")
     suspend fun clearOldCache(expiryTime: Long)
+
+    @Query("SELECT COUNT(*) FROM cached_images")
+    suspend fun getCacheCount(): Int
 }

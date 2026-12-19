@@ -18,6 +18,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -58,6 +59,15 @@ fun WeatherSection(
                         onEvent = onEvent,
                         onNavigateToSearch = onNavigateToSearch
                     )
+                }
+
+                if (state.rules.any { it.value.wallpaperId.value.isNotBlank() }) {
+                    TextButton(
+                        onClick = { onEvent(WallpaperEvent.OnClearRuleCategory("weather")) },
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text(stringResource(R.string.clear_all_rules))
+                    }
                 }
 
                 Text(

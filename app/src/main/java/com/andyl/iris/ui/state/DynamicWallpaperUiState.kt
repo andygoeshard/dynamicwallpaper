@@ -44,5 +44,8 @@ data class DynamicWallpaperUiState(
     val useWallpaperBackground: Boolean = false,
     val lastAppliedWallpaper: String? = null,
     val wallpaperHistory: List<WallpaperHistoryEntry> = emptyList(),
-    val pendingUndoUri: String? = null
+    val pendingUndoUri: String? = null,
+    val showLiveWallpaperPrompt: Boolean = false,
+    val liveVideoBytes: Long = 0L,
+    val liveVideoFileCount: Int = 0
 )

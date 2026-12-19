@@ -37,6 +37,7 @@ sealed interface WallpaperEvent{
     data class OnDeleteDayRule(val dayName: String): WallpaperEvent
     data class OnDeleteFixedTimeRule(val context: Context, val time: String): WallpaperEvent
     data class SetTemperatureRule(val tempRange: String, val timeOfDay: String, val uri: String, val target: Int): WallpaperEvent
+    data class OnDeleteTemperatureRule(val tempRange: String, val timeOfDay: String, val target: Int): WallpaperEvent
     data class UpdateScaleMode(val mode: ScaleMode) : WallpaperEvent
     object OnDismissFirstTimeDialog : WallpaperEvent
     object OnConfirmFirstTime : WallpaperEvent
@@ -57,4 +58,7 @@ sealed interface WallpaperEvent{
     object OnClearWallpaperHistory : WallpaperEvent
     object OnUndoWallpaper : WallpaperEvent
     object OnClearPendingUndo : WallpaperEvent
+    object OnDismissLiveWallpaperPrompt : WallpaperEvent
+    object OnCleanupVideos : WallpaperEvent
+    data class OnClearRuleCategory(val category: String) : WallpaperEvent
 }

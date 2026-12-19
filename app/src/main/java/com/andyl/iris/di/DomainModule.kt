@@ -29,6 +29,7 @@ import com.andyl.iris.worker.IrisWallpaperWorker
 import org.koin.androidx.workmanager.dsl.worker
 import org.koin.dsl.factory
 import org.koin.dsl.module
+import org.koin.dsl.single
 
 val domainModule = module {
 
@@ -64,7 +65,10 @@ val domainModule = module {
         )
     }
 
-    factory<ApplyDynamicWallpaperUseCase> {
+    // Must be a singleton so the mutex is shared between the worker and the
+    // UI. With `factory`, every caller got a different instance (and mutex),
+    // allowing two applies to race and interleave image/video writes.
+    single<ApplyDynamicWallpaperUseCase> {
         ApplyDynamicWallpaperUseCaseImpl(
             locationRepository = get(),
             weatherRepository = get(),
@@ -72,6 +76,7 @@ val domainModule = module {
             detectTimeOfDayUseCase = get(),
             resolveWallpaperUseCase = get(),
             wallpaperRepository = get(),
+            premiumRepository = get(),
             context = get(),
         )
     }

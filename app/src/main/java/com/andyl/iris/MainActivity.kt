@@ -1,9 +1,10 @@
 package com.andyl.iris
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.util.Log
+import com.andyl.iris.domain.helper.DiagLog as Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -20,8 +21,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import com.andyl.iris.billing.BillingManager
+import com.andyl.iris.domain.helper.LiveWallpaperNotifier
 import com.andyl.iris.domain.repository.UserPreferencesRepository
 import com.andyl.iris.ui.components.OnboardingScreen
+import com.andyl.iris.ui.components.openLiveWallpaperPicker
 import com.andyl.iris.ui.components.rememberBackgroundLocationConsent
 import com.andyl.iris.ui.navigation.AppNav
 import com.andyl.iris.ui.theme.IrisWallpaperTheme
@@ -32,8 +36,10 @@ import org.koin.compose.koinInject
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+        // Edge-to-edge para SDK 35 / Android 15: dibuja detrás de status+navigation.
+        // Sin setStatusBarColor / setNavigationBarColor (obsoletos en API 35).
         enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
         setContent {
             val userPreferences: UserPreferencesRepository = koinInject()
             val themeManager: ThemeManager = koinInject()
@@ -63,6 +69,12 @@ class MainActivity : ComponentActivity() {
 
             val view = LocalView.current
             SideEffect {
+                // API 35: LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES obsoleto -> usar ALWAYS.
+                // Solo controla iconos claro/oscuro; el color es transparente via enableEdgeToEdge().
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    window.attributes.layoutInDisplayCutoutMode =
+                        android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                }
                 val controller = WindowCompat.getInsetsController(window, view)
                 controller.isAppearanceLightStatusBars = !isDarkMode
                 controller.isAppearanceLightNavigationBars = !isDarkMode
@@ -119,6 +131,31 @@ class MainActivity : ComponentActivity() {
                     AppNav()
                 }
             }
+        }
+
+        handleLivePickerIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Subscription can be purchased/cancelled from Play Store while the
+        // app is alive; refresh entitlement on resume.
+        runCatching {
+            org.koin.java.KoinJavaComponent.getKoin().get<BillingManager>()
+                .queryExistingPurchases()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLivePickerIntent(intent)
+    }
+
+    private fun handleLivePickerIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(LiveWallpaperNotifier.EXTRA_OPEN_LIVE_PICKER, false) == true) {
+            intent.removeExtra(LiveWallpaperNotifier.EXTRA_OPEN_LIVE_PICKER)
+            openLiveWallpaperPicker(this)
         }
     }
 }

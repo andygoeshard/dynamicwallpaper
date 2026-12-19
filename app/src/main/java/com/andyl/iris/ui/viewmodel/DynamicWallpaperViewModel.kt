@@ -4,13 +4,17 @@ import android.app.AlarmManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.util.Log
+import com.andyl.iris.domain.helper.DiagLog as Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.andyl.iris.domain.helper.AlarmHelper
 import com.andyl.iris.domain.helper.LiveTarget
 import com.andyl.iris.domain.helper.LiveTargetStore
 import com.andyl.iris.domain.helper.isVideoUri
+import com.andyl.iris.domain.helper.isAnimatedOrVideo
+import com.andyl.iris.domain.helper.isIrisLiveWallpaperActive
+import com.andyl.iris.domain.helper.VideoStorage
+import com.andyl.iris.R
 import com.andyl.iris.domain.mapper.toKey
 import com.andyl.iris.domain.mapper.weatherFromKey
 import com.andyl.iris.domain.model.CityResult
@@ -135,6 +139,8 @@ class DynamicWallpaperViewModel(
 
             is WallpaperEvent.SetTemperatureRule -> setTemperatureRule(event.tempRange, event.timeOfDay, event.uri, event.target)
 
+            is WallpaperEvent.OnDeleteTemperatureRule -> deleteTemperatureRule(event.tempRange, event.timeOfDay, event.target)
+
             is WallpaperEvent.UpdateScaleMode -> updateScaleMode(event.mode)
 
             is WallpaperEvent.OnConfirmFirstTime -> confirmFirstTimeApply()
@@ -174,6 +180,13 @@ class DynamicWallpaperViewModel(
             WallpaperEvent.OnUndoWallpaper -> undoWallpaper()
 
             WallpaperEvent.OnClearPendingUndo -> clearPendingUndo()
+
+            WallpaperEvent.OnDismissLiveWallpaperPrompt ->
+                _uiState.update { it.copy(showLiveWallpaperPrompt = false) }
+
+            WallpaperEvent.OnCleanupVideos -> cleanupVideos()
+
+            is WallpaperEvent.OnClearRuleCategory -> clearRules(event.category)
         }
     }
 
@@ -270,6 +283,7 @@ class DynamicWallpaperViewModel(
                     val videoPath = ensureLocalVideoForUndo(uri)
                     preferencesRepository.setLiveVideoPath(videoPath)
                     preferencesRepository.setLiveVideoEnabled(true)
+                    preferencesRepository.setLiveVideoManual(true)
                     preferencesRepository.setLiveStaticPath(null)
                     LiveTargetStore.write(context, LiveTarget(isVideo = true, path = videoPath))
                     appliedUri = videoPath
@@ -283,6 +297,7 @@ class DynamicWallpaperViewModel(
                         scaleMode = state.scaleMode,
                         target = 3
                     ).getOrThrow()
+                    preferencesRepository.setLiveVideoManual(false)
                     appliedUri = resolved
                     preferencesRepository.saveLastAppliedWallpaper(resolved)
                     preferencesRepository.addWallpaperHistoryEntry(resolved, state.currentWeather, System.currentTimeMillis())
@@ -307,15 +322,14 @@ class DynamicWallpaperViewModel(
         }
     }
 
-    private fun ensureLocalVideoForUndo(rawUri: String): String {
+    private suspend fun ensureLocalVideoForUndo(rawUri: String): String {
         if (!rawUri.startsWith("content://")) return rawUri
         return try {
-            val dir = java.io.File(context.filesDir, "live_video").apply { mkdirs() }
-            val out = java.io.File(dir, "rule_${System.currentTimeMillis()}.mp4")
-            context.contentResolver.openInputStream(android.net.Uri.parse(rawUri))?.use { input ->
-                out.outputStream().use { o -> input.copyTo(o) }
-            }
-            out.absolutePath
+            VideoStorage.copyPickedVideo(
+                context,
+                android.net.Uri.parse(rawUri),
+                "local"
+            ) ?: rawUri
         } catch (e: Exception) {
             Log.e("SearchVM", "ensureLocalVideoForUndo failed", e)
             rawUri
@@ -408,6 +422,7 @@ class DynamicWallpaperViewModel(
                 _searchResults.value = emptyList()
                 _searchQuery.value = city.name
                 _uiState.update { it.copy(isApplied = true, useGps = false) }
+                applyDynamicWallpaperUseCase()
             }.onFailure { e ->
                 Log.e("WallpaperVM", "Error al guardar ciudad: ${e.message}")
             }
@@ -415,6 +430,7 @@ class DynamicWallpaperViewModel(
     }
 
     private var applyJob: kotlinx.coroutines.Job? = null
+    private var liveWallpaperPromptShown = false
 
     private fun applyWallpaper() {
         val state = _uiState.value
@@ -436,6 +452,7 @@ class DynamicWallpaperViewModel(
                 val config = WallpaperConfig(
                     id = state.editingPackId,
                     name = state.packName,
+                    updateIntervalMinutes = preferencesRepository.getUpdateIntervalMinutes(),
                     rules = state.rules.values.toList(),
                     dailyRules = state.dailyRules,
                     fixedTimeRules = state.fixedRules,
@@ -459,6 +476,10 @@ class DynamicWallpaperViewModel(
                 .onSuccess { history ->
                     val newUri = preferencesRepository.getLastAppliedWallpaper()
                     val canUndo = previousUri != null && previousUri != newUri
+                    val shouldPromptLive = !liveWallpaperPromptShown &&
+                        !isIrisLiveWallpaperActive(context) &&
+                        isAnimatedOrVideo(context, newUri)
+                    if (shouldPromptLive) liveWallpaperPromptShown = true
                     _uiState.update { s ->
                         val updatedPacks = s.availablePacks.map {
                             it.copy(isActive = it.id == currentEditingId)
@@ -470,7 +491,8 @@ class DynamicWallpaperViewModel(
                             availablePacks = updatedPacks,
                             wallpaperHistory = history,
                             pendingUndoUri = if (canUndo) previousUri else null,
-                            successMessage = if (canUndo) null else "Changes applied successfully!"
+                            successMessage = if (canUndo) null else "Changes applied successfully!",
+                            showLiveWallpaperPrompt = shouldPromptLive
                         )
                     }
                 }
@@ -479,6 +501,49 @@ class DynamicWallpaperViewModel(
                         _uiState.update { it.copy(isLoading = false, error = t.message ?: "Failed to apply changes") }
                     }
                 }
+        }
+    }
+
+    private fun clearRules(category: String) {
+        when (category) {
+            "weather" -> _uiState.update { it.copy(rules = emptyMap()) }
+            "daily" -> _uiState.update { it.copy(dailyRules = emptyMap()) }
+            "fixed" -> {
+                _uiState.value.fixedRules.keys.forEach {
+                    AlarmHelper.cancelFixedTimeAlarm(context, it, _uiState.value.editingPackId)
+                }
+                _uiState.update { it.copy(fixedRules = emptyMap()) }
+            }
+            "temperature" -> _uiState.update { it.copy(temperatureRules = emptyMap()) }
+        }
+        saveCurrentConfigToRepo()
+    }
+
+    private fun cleanupVideos() {
+        viewModelScope.launch {
+            runCatching {
+                val referenced = preferencesRepository.getReferencedMediaPaths()
+                val keep = buildSet {
+                    preferencesRepository.getLiveVideoPath()?.let { add(it) }
+                    LiveTargetStore.read(context)?.path?.let { add(it) }
+                }
+                VideoStorage.cleanupUnreferenced(
+                    context,
+                    referencedPaths = referenced,
+                    keepPaths = keep,
+                    maxAgeMs = 0L
+                )
+                val (bytes, files) = VideoStorage.usage(context)
+                _uiState.update {
+                    it.copy(
+                        liveVideoBytes = bytes,
+                        liveVideoFileCount = files,
+                        successMessage = context.getString(R.string.video_cleanup_done)
+                    )
+                }
+            }.onFailure { e ->
+                _uiState.update { it.copy(error = e.message ?: "Failed to clean videos") }
+            }
         }
     }
 
@@ -503,17 +568,22 @@ class DynamicWallpaperViewModel(
                 val wallpaperBackground = preferencesRepository.getUseWallpaperBackground()
                 val lastAppliedWallpaper = preferencesRepository.getLastAppliedWallpaper()
                 val wallpaperHistory = preferencesRepository.getWallpaperHistory()
+                val (videoBytes, videoFiles) = VideoStorage.usage(context)
                 
+                val updateIntervalMinutes = preferencesRepository.getUpdateIntervalMinutes()
                 val formatter = DateTimeFormatter.ofPattern("HH:mm")
                 val lastTimeFormatted = if (lastTimeRaw > 0) {
                     val dt = Instant.ofEpochMilli(lastTimeRaw).atZone(ZoneId.systemDefault()).toLocalDateTime()
                     dt.format(formatter)
                 } else "Never"
 
-                val nextTimeFormatted = if (lastTimeRaw > 0) {
-                    val nextInstant = Instant.ofEpochMilli(lastTimeRaw).plusSeconds(config.updateIntervalMinutes * 60L)
+                val nextTimeFormatted = if (lastTimeRaw > 0 && updateIntervalMinutes > 0) {
+                    val nextInstant = Instant.ofEpochMilli(lastTimeRaw)
+                        .plusSeconds(updateIntervalMinutes * 60L)
                     val dt = nextInstant.atZone(ZoneId.systemDefault()).toLocalDateTime()
                     dt.format(formatter)
+                } else if (updateIntervalMinutes <= 0) {
+                    "Never"
                 } else "Pending"
 
                 val rulesMap = config.rules
@@ -538,6 +608,8 @@ class DynamicWallpaperViewModel(
                     val wallpaperBackground = wallpaperBackground
                     val lastAppliedWallpaper = lastAppliedWallpaper
                     val wallpaperHistory = wallpaperHistory
+                    val videoBytes = videoBytes
+                    val videoFiles = videoFiles
                 }
             }.onSuccess { data ->
                 refreshFeaturedPacks()
@@ -569,6 +641,8 @@ class DynamicWallpaperViewModel(
                     useWallpaperBackground = data.wallpaperBackground,
                     lastAppliedWallpaper = data.lastAppliedWallpaper,
                     wallpaperHistory = data.wallpaperHistory,
+                    liveVideoBytes = data.videoBytes,
+                    liveVideoFileCount = data.videoFiles,
                     isWeatherFeatureEnabled = data.conf.enabledWeathers.isNotEmpty()
                 ) }
                 
@@ -601,6 +675,7 @@ class DynamicWallpaperViewModel(
                         isLoading = false,
                         error = null,
                         scaleMode = config.scaleMode,
+                        isWeatherFeatureEnabled = config.enabledWeathers.isNotEmpty()
                     ) }
                 }
                 .onFailure { t ->
@@ -649,6 +724,10 @@ class DynamicWallpaperViewModel(
     private fun deletePack(packId: String) {
         viewModelScope.launch {
             runCatching {
+                val config = preferencesRepository.getWallpaperConfig(packId)
+                config.fixedTimeRules.keys.forEach {
+                    AlarmHelper.cancelFixedTimeAlarm(context, it, packId)
+                }
                 deletePackUseCase(packId)
                 getAllPacksUseCase()
             }.onSuccess { updatedPacks ->
@@ -657,8 +736,21 @@ class DynamicWallpaperViewModel(
                 } else {
                     _uiState.value.editingPackId
                 }
-                _uiState.update { it.copy(availablePacks = updatedPacks) }
+                val newActive = updatedPacks.firstOrNull { it.isActive }?.id
+                val deletedWasActive = packId == _uiState.value.activePackId
+                _uiState.update {
+                    it.copy(
+                        availablePacks = updatedPacks,
+                        activePackId = newActive ?: it.activePackId
+                    )
+                }
                 onEvent(WallpaperEvent.OnChangePack(nextPackToEdit, 1))
+                if (deletedWasActive) {
+                    // Deleting the active pack switches the repository's active
+                    // pack; apply its rules so the old pack's wallpaper doesn't
+                    // remain on screen until the next scheduled update.
+                    applyDynamicWallpaperUseCase()
+                }
 
             }.onFailure { e ->
                 _uiState.update { it.copy(error = e.message) }
@@ -712,6 +804,7 @@ class DynamicWallpaperViewModel(
                     enabledWeathers = config.enabledWeathers,
                     isLoading = false,
                     scaleMode = config.scaleMode,
+                    isWeatherFeatureEnabled = config.enabledWeathers.isNotEmpty()
                 ) }
             }.onFailure { t ->
                 _uiState.update { it.copy(isLoading = false, error = t.message) }
@@ -721,9 +814,15 @@ class DynamicWallpaperViewModel(
 
     private fun saveCurrentConfigToRepo() = viewModelScope.launch {
         val state = _uiState.value
+        if (state.editingPackId == state.activePackId) {
+            // Editing rules for the active pack means dynamic mode takes over
+            // from a manually picked video.
+            preferencesRepository.setLiveVideoManual(false)
+        }
         val config = WallpaperConfig(
             id = state.editingPackId,
             name = state.packName,
+            updateIntervalMinutes = preferencesRepository.getUpdateIntervalMinutes(),
             rules = state.rules.values.toList(),
             dailyRules = state.dailyRules,
             fixedTimeRules = state.fixedRules,
@@ -783,7 +882,7 @@ class DynamicWallpaperViewModel(
         syncLiveVideoState(uri)
         saveCurrentConfigToRepo()
 
-        AlarmHelper.scheduleFixedTimeAlarm(context, timeBase)
+        AlarmHelper.scheduleFixedTimeAlarm(context, timeBase, _uiState.value.editingPackId)
         
         val state = _uiState.value
         if (state.editingPackId == state.activePackId) {
@@ -817,6 +916,17 @@ class DynamicWallpaperViewModel(
         }
     }
 
+    private fun deleteTemperatureRule(tempRange: String, timeOfDay: String, target: Int) {
+        val baseKey = "$tempRange-$timeOfDay"
+        val key = if (target == 3) baseKey else "$baseKey-$target"
+        _uiState.update { currentState ->
+            val newTempRules = currentState.temperatureRules.toMutableMap()
+            newTempRules.remove(key)
+            currentState.copy(temperatureRules = newTempRules)
+        }
+        saveCurrentConfigToRepo()
+    }
+
     private fun deleteFixedTimeWallpaper(context: Context, timeKey: String) {
         _uiState.update { currentState ->
             val newFixedRules = currentState.fixedRules.toMutableMap()
@@ -826,8 +936,15 @@ class DynamicWallpaperViewModel(
 
         saveCurrentConfigToRepo()
 
-        val timeForAlarm = timeKey.split("-")[0]
-        AlarmHelper.cancelFixedTimeAlarm(context, timeForAlarm)
+        // The alarm is shared by the time, not by target. Only cancel it when
+        // no other rule (both/home/lock) remains for that same time.
+        val timeForAlarm = timeKey.substringBefore('-')
+        val stillScheduled = _uiState.value.fixedRules.keys.any {
+            it == timeForAlarm || it.startsWith("$timeForAlarm-")
+        }
+        if (!stillScheduled) {
+            AlarmHelper.cancelFixedTimeAlarm(context, timeForAlarm, _uiState.value.editingPackId)
+        }
     }
 
     private fun deleteDailyWallpaper(dayName: String) {

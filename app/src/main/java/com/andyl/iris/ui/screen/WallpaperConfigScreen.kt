@@ -4,8 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.os.Build
-import android.provider.MediaStore
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.andyl.iris.R
+import com.andyl.iris.domain.helper.DiagLog
 import kotlinx.coroutines.launch
 import com.andyl.iris.billing.BillingManager
 import com.andyl.iris.domain.mapper.toKey
@@ -116,6 +117,12 @@ fun WallpaperConfigScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val undoMessage = stringResource(R.string.undo_message)
+    val undoAction = stringResource(R.string.undo_action)
+    val placesLocationError = stringResource(R.string.places_location_error)
+    val errorNoEmail = stringResource(R.string.error_no_email_app)
+    val errorNoBrowser = stringResource(R.string.error_no_browser)
+    val diagClearedMessage = stringResource(R.string.diag_cleared)
     val hapticFeedback = LocalHapticFeedback.current
     val soundManager = koinInject<com.andyl.iris.ui.sound.SoundManager>()
     val premiumRepository = koinInject<PremiumRepository>()
@@ -133,8 +140,7 @@ fun WallpaperConfigScreen(
     var updateIntervalMinutes by remember { mutableIntStateOf(60) }
     var showUpdateIntervalDialog by remember { mutableStateOf(false) }
     var galleryBucketId by remember { mutableStateOf<String?>(null) }
-    var galleryAlbums by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    var showAlbumPicker by remember { mutableStateOf(false) }
+    var galleryFolderName by remember { mutableStateOf<String?>(null) }
     var places by remember { mutableStateOf<List<com.andyl.iris.domain.model.GeoPlace>>(emptyList()) }
     var placeBusy by remember { mutableStateOf(false) }
     var showPlaceDialog by remember { mutableStateOf(false) }
@@ -144,6 +150,24 @@ fun WallpaperConfigScreen(
     var pendingPlaceLat by remember { mutableStateOf(0.0) }
     var pendingPlaceLon by remember { mutableStateOf(0.0) }
     var packs by remember { mutableStateOf<List<com.andyl.iris.domain.model.PackInfo>>(emptyList()) }
+    val defaultPlaceName = stringResource(R.string.places_default_name, places.size + 1)
+
+    val galleryTreePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        uri?.let {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    it, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+            galleryBucketId = it.toString()
+            scope.launch {
+                userPreferencesRepository.setRandomGalleryBucketId(it.toString())
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         overlayText = userPreferencesRepository.getWallpaperOverlayText() ?: ""
@@ -153,8 +177,13 @@ fun WallpaperConfigScreen(
         notificationsEnabled = userPreferencesRepository.getNotificationsEnabled()
         updateIntervalMinutes = userPreferencesRepository.getUpdateIntervalMinutes()
         galleryBucketId = userPreferencesRepository.getRandomGalleryBucketId()
+            ?.takeIf { it.startsWith("content://") }
         places = userPreferencesRepository.getPlaces()
         packs = userPreferencesRepository.getAllPacks()
+    }
+
+    LaunchedEffect(galleryBucketId) {
+        galleryFolderName = galleryBucketId?.let { treeDisplayName(context, it) }
     }
 
     LaunchedEffect(uiState.error, uiState.successMessage) {
@@ -171,8 +200,8 @@ fun WallpaperConfigScreen(
     LaunchedEffect(uiState.pendingUndoUri) {
         uiState.pendingUndoUri?.let {
             val result = snackbarHostState.showSnackbar(
-                message = context.getString(R.string.undo_message),
-                actionLabel = context.getString(R.string.undo_action),
+                message = undoMessage,
+                actionLabel = undoAction,
                 duration = SnackbarDuration.Long
             )
             if (result == SnackbarResult.ActionPerformed) {
@@ -213,7 +242,7 @@ fun WallpaperConfigScreen(
         enabled = uiState.useWallpaperBackground
     ) {
     Scaffold(
-        modifier = Modifier.statusBarsPadding().navigationBarsPadding(),
+        contentWindowInsets = WindowInsets.safeDrawing,
         containerColor = Color.Transparent,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -355,7 +384,7 @@ fun WallpaperConfigScreen(
                     title = stringResource(R.string.gallery_random_title),
                     description = stringResource(R.string.gallery_random_desc)
                 ) {
-                    val albumName = galleryAlbums.find { it.first == galleryBucketId }?.second
+                    val albumName = galleryFolderName
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -368,7 +397,7 @@ fun WallpaperConfigScreen(
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = albumName ?: stringResource(R.string.gallery_random_all),
+                                text = albumName ?: stringResource(R.string.gallery_random_none),
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.Medium
                             )
@@ -386,14 +415,13 @@ fun WallpaperConfigScreen(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                galleryAlbums = queryGalleryAlbums(context)
-                                showAlbumPicker = true
+                                galleryTreePicker.launch(null)
                             },
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Default.PhotoLibrary, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.gallery_random_choose))
+                            Text(stringResource(R.string.gallery_random_choose_folder))
                         }
                         if (galleryBucketId != null) {
                             OutlinedButton(
@@ -655,7 +683,7 @@ fun WallpaperConfigScreen(
                         onClick = {
                             if (!placeBusy) {
                                 placeBusy = true
-                                val errorMsg = context.getString(R.string.places_location_error)
+                                val errorMsg = placesLocationError
                                 scope.launch {
                                     runCatching {
                                         locationRepository.getCurrentLocation()
@@ -781,11 +809,39 @@ fun WallpaperConfigScreen(
                                 scope.launch {
                                     userPreferencesRepository.setUpdateIntervalMinutes(minutes)
                                     IrisWallpaperScheduler.schedule(context, minutes)
+                                    viewModel.onEvent(WallpaperEvent.OnLoadInitialConfig)
                                 }
                             },
                             onDismiss = { showUpdateIntervalDialog = false }
                         )
                     }
+
+                    SettingValueRow(
+                        icon = Icons.Default.Delete,
+                        title = stringResource(R.string.video_storage_title),
+                        description = stringResource(R.string.video_storage_desc),
+                        value = "${formatStorage(uiState.liveVideoBytes)} · ${uiState.liveVideoFileCount}",
+                        onClick = { viewModel.onEvent(WallpaperEvent.OnCleanupVideos) }
+                    )
+
+                    SettingValueRow(
+                        icon = Icons.Default.BugReport,
+                        title = stringResource(R.string.diag_share_title),
+                        description = stringResource(R.string.diag_share_desc),
+                        value = stringResource(R.string.diag_share_action),
+                        onClick = { DiagLog.share(context) }
+                    )
+
+                    SettingValueRow(
+                        icon = Icons.Default.Delete,
+                        title = stringResource(R.string.diag_clear_title),
+                        description = stringResource(R.string.diag_clear_desc),
+                        value = stringResource(R.string.diag_clear_action),
+                        onClick = {
+                            DiagLog.clear(context)
+                            scope.launch { snackbarHostState.showSnackbar(diagClearedMessage) }
+                        }
+                    )
 
                     Button(
                         onClick = { openBatterySettings(context) },
@@ -881,7 +937,7 @@ fun WallpaperConfigScreen(
                                 try {
                                     context.startActivity(intent)
                                 } catch (_: Exception) {
-                                    scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.error_no_email_app)) }
+                                    scope.launch { snackbarHostState.showSnackbar(errorNoEmail) }
                                 }
                                 viewModel.onEvent(WallpaperEvent.ClearMessages)
                             }
@@ -894,7 +950,7 @@ fun WallpaperConfigScreen(
                                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://docs.google.com/document/d/15OiIEyzMrf3s96Ias2Q-ACLhlITbEoAieeEoSyozeqM/edit?usp=sharing"))
                                     context.startActivity(intent)
                                 } catch (_: Exception) {
-                                    scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.error_no_browser)) }
+                                    scope.launch { snackbarHostState.showSnackbar(errorNoBrowser) }
                                 }
                             }
                         )
@@ -911,45 +967,6 @@ fun WallpaperConfigScreen(
             )
         }
 
-        if (showAlbumPicker) {
-            AlertDialog(
-                onDismissRequest = { showAlbumPicker = false },
-                title = { Text(stringResource(R.string.gallery_random_picker_title)) },
-                text = {
-                    LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
-                        item {
-                            ListItem(
-                                headlineContent = { Text(stringResource(R.string.gallery_random_all)) },
-                                leadingContent = { Icon(Icons.Default.PhotoLibrary, null) },
-                                modifier = Modifier.clickable {
-                                    galleryBucketId = null
-                                    scope.launch { userPreferencesRepository.setRandomGalleryBucketId(null) }
-                                    showAlbumPicker = false
-                                }
-                            )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                        }
-                        items(galleryAlbums) { (id, name) ->
-                            ListItem(
-                                headlineContent = { Text(name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
-                                leadingContent = { Icon(Icons.Default.PhotoAlbum, null) },
-                                modifier = Modifier.clickable {
-                                    galleryBucketId = id
-                                    scope.launch { userPreferencesRepository.setRandomGalleryBucketId(id) }
-                                    showAlbumPicker = false
-                                }
-                            )
-                        }
-                    }
-                },
-                confirmButton = {},
-                dismissButton = {
-                    TextButton(onClick = { showAlbumPicker = false }) {
-                        Text(stringResource(R.string.btn_cancel))
-                    }
-                }
-            )
-        }
 
         if (showPlaceDialog) {
             AlertDialog(
@@ -1006,7 +1023,7 @@ fun WallpaperConfigScreen(
                                         ) else it
                                     }
                                 } else {
-                                    val defaultName = context.getString(R.string.places_default_name, places.size + 1)
+                                    val defaultName = defaultPlaceName
                                     places + com.andyl.iris.domain.model.GeoPlace(
                                         id = System.currentTimeMillis().toString(),
                                         name = defaultName,
@@ -1037,32 +1054,21 @@ fun WallpaperConfigScreen(
     }
 }
 
-private fun queryGalleryAlbums(context: Context): List<Pair<String, String>> {
-    val map = LinkedHashMap<String, String>()
-    val projection = arrayOf(
-        MediaStore.Images.Media.BUCKET_ID,
-        MediaStore.Images.Media.BUCKET_DISPLAY_NAME
-    )
-    runCatching {
+private fun treeDisplayName(context: Context, uriString: String): String? {
+    return try {
+        val uri = Uri.parse(uriString)
+        val docId = DocumentsContract.getTreeDocumentId(uri)
+        val docUri = DocumentsContract.buildDocumentUriUsingTree(uri, docId)
         context.contentResolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            projection,
-            null,
-            null,
-            null
-        )?.use { cursor ->
-            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_ID)
-            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-            while (cursor.moveToNext()) {
-                val id = cursor.getString(idCol)
-                val name = cursor.getString(nameCol)
-                if (!id.isNullOrBlank() && !name.isNullOrBlank()) map[id] = name
-            }
+            docUri,
+            arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            null, null, null
+        )?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
         }
+    } catch (_: Exception) {
+        null
     }
-    return map.entries
-        .map { it.key to it.value }
-        .sortedBy { it.second.lowercase() }
 }
 
 @Composable
@@ -1319,7 +1325,8 @@ fun StatusInfoChip(icon: ImageVector, text: String, modifier: Modifier = Modifie
 private data class TimelineRow(
     val order: Long,
     val timeLabel: String,
-    val titleRes: Int
+    val titleRes: Int,
+    val detail: String? = null
 )
 
 private val dayNames = listOf(
@@ -1332,6 +1339,13 @@ private fun buildUpcomingChanges(
 ): List<TimelineRow> {
     val rows = mutableListOf<TimelineRow>()
     val today = now.toLocalDate()
+
+    rows += TimelineRow(
+        order = Long.MIN_VALUE,
+        timeLabel = state.lastUpdateTime.ifBlank { "--:--" },
+        titleRes = R.string.timeline_now,
+        detail = state.lastAppliedWallpaper?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+    )
     val timeFormatter = DateTimeFormatter.ofPattern("EEE HH:mm", Locale.getDefault())
     val dateFormatter = DateTimeFormatter.ofPattern("EEE dd MMM", Locale.getDefault())
 
@@ -1339,6 +1353,7 @@ private fun buildUpcomingChanges(
         val parts = base.split(":")
         val hour = parts.getOrNull(0)?.toIntOrNull() ?: return@forEach
         val minute = parts.getOrNull(1)?.toIntOrNull() ?: return@forEach
+        if (hour !in 0..23 || minute !in 0..59) return@forEach
         var dt = LocalDateTime.of(today, LocalTime.of(hour, minute))
         if (!dt.isAfter(now)) dt = dt.plusDays(1)
         rows += TimelineRow(
@@ -1370,7 +1385,13 @@ private fun buildUpcomingChanges(
 
 @Composable
 fun UpcomingChangesCard(state: DynamicWallpaperUiState) {
-    val rows = remember(state.fixedRules, state.dailyRules, state.nextUpdateTime) {
+    val rows = remember(
+        state.fixedRules,
+        state.dailyRules,
+        state.nextUpdateTime,
+        state.lastUpdateTime,
+        state.lastAppliedWallpaper
+    ) {
         buildUpcomingChanges(state)
     }
 
@@ -2230,6 +2251,16 @@ private val updateIntervalOptions = listOf(
     UpdateIntervalOption(180, R.string.cfg_update_interval_180),
     UpdateIntervalOption(360, R.string.cfg_update_interval_360)
 )
+
+private fun formatStorage(bytes: Long): String {
+    if (bytes <= 0L) return "0 MB"
+    val mb = bytes / (1024.0 * 1024.0)
+    return if (mb < 1024.0) {
+        String.format(Locale.ROOT, "%.1f MB", mb)
+    } else {
+        String.format(Locale.ROOT, "%.2f GB", mb / 1024.0)
+    }
+}
 
 private fun updateIntervalLabelRes(minutes: Int): Int =
     updateIntervalOptions.find { it.minutes == minutes }?.labelRes ?: R.string.cfg_update_interval_60

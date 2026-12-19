@@ -1,6 +1,6 @@
 package com.andyl.iris.domain.usecase.impl
 
-import android.util.Log
+import com.andyl.iris.domain.helper.DiagLog as Log
 import com.andyl.iris.domain.model.TimeOfDay
 import com.andyl.iris.domain.usecase.contract.DetectTimeOfDayUseCase
 import java.time.LocalDateTime

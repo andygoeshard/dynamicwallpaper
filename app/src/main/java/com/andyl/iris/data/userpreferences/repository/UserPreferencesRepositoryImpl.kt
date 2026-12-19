@@ -2,6 +2,7 @@ package com.andyl.iris.data.userpreferences.repository
 
 import android.content.Context
 import com.andyl.iris.data.userpreferences.dto.WallpaperRuleDto
+import com.andyl.iris.domain.helper.DiagLog as Log
 import com.andyl.iris.domain.mapper.toKey
 import com.andyl.iris.domain.mapper.weatherFromKey
 import com.andyl.iris.domain.model.GeoLocation
@@ -23,6 +24,8 @@ import com.andyl.iris.domain.model.PredefinedPacks
 import com.andyl.iris.domain.model.ScaleMode
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class UserPreferencesRepositoryImpl(
@@ -37,55 +40,67 @@ class UserPreferencesRepositoryImpl(
     )
     private val json = Json { encodeDefaults = true }
 
+    // Multiple UI actions (deleting/moving fixed+home+lock rules) can trigger
+    // several config saves almost simultaneously. Serialize them so the last
+    // state wins instead of an older coroutine finishing last and restoring
+    // stale rules.
+    private val configWriteMutex = Mutex()
+    private val statsWriteMutex = Mutex()
+
     override suspend fun getWallpaperConfig(packId: String?): WallpaperConfig = withContext(ioDispatcher){
         val targetId = packId ?: getActivePackId()
         val rawPack = prefs.getString("${KEY_PACK_DATA}_$targetId", null)
 
         if (rawPack != null) {
-            val dto = json.decodeFromString<WallpaperPackDto>(rawPack)
-            dto.toDomain(targetId)
-        } else {
-            val legacyRules = loadLegacyRules(targetId)
-            val rules = legacyRules.ifEmpty { defaultRules() }
-
-            WallpaperConfig(
-                id = targetId,
-                name = "Pack $targetId",
-                rules = rules,
-                activePackId = getActivePackId(),
-                scaleMode = ScaleMode.CROP
-            )
+            try {
+                val dto = json.decodeFromString<WallpaperPackDto>(rawPack)
+                return@withContext dto.toDomain(targetId)
+            } catch (e: Exception) {
+                Log.e("IRIS_PREFS", "Wallpaper pack $targetId is corrupt; using fallback", e)
+            }
         }
+        val legacyRules = loadLegacyRules(targetId)
+        val rules = legacyRules.ifEmpty { defaultRules() }
+
+        WallpaperConfig(
+            id = targetId,
+            name = "Pack $targetId",
+            rules = rules,
+            activePackId = getActivePackId(),
+            scaleMode = ScaleMode.CROP
+        )
     }
 
-    override suspend fun setWallpaperConfig(config: WallpaperConfig) = withContext(ioDispatcher) {
-        val dto = WallpaperPackDto(
-            id = config.id,
-            name = config.name,
-            updateIntervalMinutes = config.updateIntervalMinutes,
-            weatherRules = config.rules.map {
-                WallpaperRuleDto(
-                    weather = it.weather.toKey(),
-                    timeOfDay = it.timeOfDay.name,
-                    uri = it.wallpaperId.value,
-                    target = it.target,
-                    scaleMode = it.scaleMode.name,
-                    cropX = it.cropX,
-                    cropY = it.cropY,
-                    cropScale = it.cropScale
-                )
-            },
-            dailyRules = config.dailyRules,
-            fixedTimeRules = config.fixedTimeRules,
-            temperatureRules = config.temperatureRules,
-            enabledWeathers = config.enabledWeathers.map { it.toKey() },
-            scaleMode = config.scaleMode.name
-        )
+    override suspend fun setWallpaperConfig(config: WallpaperConfig) = configWriteMutex.withLock {
+        withContext(ioDispatcher) {
+            val dto = WallpaperPackDto(
+                id = config.id,
+                name = config.name,
+                updateIntervalMinutes = config.updateIntervalMinutes,
+                weatherRules = config.rules.map {
+                    WallpaperRuleDto(
+                        weather = it.weather.toKey(),
+                        timeOfDay = it.timeOfDay.name,
+                        uri = it.wallpaperId.value,
+                        target = it.target,
+                        scaleMode = it.scaleMode.name,
+                        cropX = it.cropX,
+                        cropY = it.cropY,
+                        cropScale = it.cropScale
+                    )
+                },
+                dailyRules = config.dailyRules,
+                fixedTimeRules = config.fixedTimeRules,
+                temperatureRules = config.temperatureRules,
+                enabledWeathers = config.enabledWeathers.map { it.toKey() },
+                scaleMode = config.scaleMode.name
+            )
 
-        val serialized = json.encodeToString(dto)
-        prefs.edit {
-            putString("${KEY_PACK_DATA}_${config.id}", serialized)
-            putString(KEY_ACTIVE_PACK_ID, config.activePackId)
+            val serialized = json.encodeToString(dto)
+            prefs.edit {
+                putString("${KEY_PACK_DATA}_${config.id}", serialized)
+                putString(KEY_ACTIVE_PACK_ID, config.activePackId)
+            }
         }
     }
 
@@ -220,15 +235,30 @@ class UserPreferencesRepositoryImpl(
                 name = packName,
                 isActive = packId == activeId
             )
-        }.sortedBy { it.id }
+        }.sortedBy { it.id.toLongOrNull() ?: 0L }
 
         savedPacks.ifEmpty {
-            val defaultPacks = listOf(
-                PackInfo("1", "Pack 1", isActive = true),
-                PackInfo("2", "Pack 2", isActive = false),
-                PackInfo("3", "Pack 3", isActive = false)
-            )
-            defaultPacks
+            // Persist the initial placeholder packs so they can be edited,
+            // deleted and counted consistently. Without this, adding the
+            // first pack made the placeholders disappear and deleting them
+            // had no effect because there was no stored config to remove.
+            val defaults = listOf("1" to "Pack 1", "2" to "Pack 2", "3" to "Pack 3")
+            defaults.forEach { (id, name) ->
+                runCatching {
+                    setWallpaperConfig(
+                        WallpaperConfig(
+                            id = id,
+                            name = name,
+                            rules = defaultRules(),
+                            activePackId = activeId,
+                            scaleMode = ScaleMode.CROP
+                        )
+                    )
+                }
+            }
+            defaults.map { (id, name) ->
+                PackInfo(id = id, name = name, isActive = id == activeId)
+            }
         }
     }
 
@@ -264,9 +294,11 @@ class UserPreferencesRepositoryImpl(
         prefs.getLong(KEY_LAST_UPDATE_TIME, 0L)
     }
 
-    override suspend fun incrementAppSuccessCount() = withContext(ioDispatcher) {
-        val current = prefs.getInt(KEY_SUCCESS_COUNT, 0)
-        prefs.edit { putInt(KEY_SUCCESS_COUNT, current + 1) }
+    override suspend fun incrementAppSuccessCount() = statsWriteMutex.withLock {
+        withContext(ioDispatcher) {
+            val current = prefs.getInt(KEY_SUCCESS_COUNT, 0)
+            prefs.edit { putInt(KEY_SUCCESS_COUNT, current + 1) }
+        }
     }
 
     override suspend fun getAppSuccessCount(): Int = withContext(ioDispatcher) {
@@ -430,17 +462,19 @@ class UserPreferencesRepositoryImpl(
         prefs.edit { putInt(KEY_UPDATE_INTERVAL, minutes) }
     }
 
-    override suspend fun recordChange(weather: Weather?) = withContext(ioDispatcher) {
-        val today = java.time.LocalDate.now().toString()
-        val daily = jsonToIntMap(prefs.getString(KEY_STATS_HISTORY, null)).toMutableMap()
-        daily[today] = (daily[today] ?: 0) + 1
-        prefs.edit { putString(KEY_STATS_HISTORY, json.encodeToString(daily)) }
+    override suspend fun recordChange(weather: Weather?) = statsWriteMutex.withLock {
+        withContext(ioDispatcher) {
+            val today = java.time.LocalDate.now().toString()
+            val daily = jsonToIntMap(prefs.getString(KEY_STATS_HISTORY, null)).toMutableMap()
+            daily[today] = (daily[today] ?: 0) + 1
+            prefs.edit { putString(KEY_STATS_HISTORY, json.encodeToString(daily)) }
 
-        if (weather != null) {
-            val weatherMap = jsonToIntMap(prefs.getString(KEY_STATS_WEATHER, null)).toMutableMap()
-            val key = weather.toKey()
-            weatherMap[key] = (weatherMap[key] ?: 0) + 1
-            prefs.edit { putString(KEY_STATS_WEATHER, json.encodeToString(weatherMap)) }
+            if (weather != null) {
+                val weatherMap = jsonToIntMap(prefs.getString(KEY_STATS_WEATHER, null)).toMutableMap()
+                val key = weather.toKey()
+                weatherMap[key] = (weatherMap[key] ?: 0) + 1
+                prefs.edit { putString(KEY_STATS_WEATHER, json.encodeToString(weatherMap)) }
+            }
         }
     }
 
@@ -452,10 +486,12 @@ class UserPreferencesRepositoryImpl(
         jsonToIntMap(prefs.getString(KEY_STATS_WEATHER, null))
     }
 
-    override suspend fun recordPackChange(packId: String) = withContext(ioDispatcher) {
-        val packMap = jsonToIntMap(prefs.getString(KEY_STATS_PACKS, null)).toMutableMap()
-        packMap[packId] = (packMap[packId] ?: 0) + 1
-        prefs.edit { putString(KEY_STATS_PACKS, json.encodeToString(packMap)) }
+    override suspend fun recordPackChange(packId: String) = statsWriteMutex.withLock {
+        withContext(ioDispatcher) {
+            val packMap = jsonToIntMap(prefs.getString(KEY_STATS_PACKS, null)).toMutableMap()
+            packMap[packId] = (packMap[packId] ?: 0) + 1
+            prefs.edit { putString(KEY_STATS_PACKS, json.encodeToString(packMap)) }
+        }
     }
 
     override suspend fun getPackChanges(): Map<String, Int> = withContext(ioDispatcher) {
@@ -470,12 +506,14 @@ class UserPreferencesRepositoryImpl(
         }.getOrDefault(emptyList())
     }
 
-    override suspend fun addWallpaperHistoryEntry(uri: String, weather: Weather?, timestamp: Long) = withContext(ioDispatcher) {
-        if (uri.isBlank()) return@withContext
-        val current = getWallpaperHistory().toMutableList()
-        current.removeAll { it.uri == uri }
-        current.add(0, WallpaperHistoryEntry(uri, weather?.toKey(), timestamp))
-        prefs.edit { putString(KEY_WALLPAPER_HISTORY, json.encodeToString(current.take(8))) }
+    override suspend fun addWallpaperHistoryEntry(uri: String, weather: Weather?, timestamp: Long) = statsWriteMutex.withLock {
+        withContext(ioDispatcher) {
+            if (uri.isBlank()) return@withContext
+            val current = getWallpaperHistory().toMutableList()
+            current.removeAll { it.uri == uri }
+            current.add(0, WallpaperHistoryEntry(uri, weather?.toKey(), timestamp))
+            prefs.edit { putString(KEY_WALLPAPER_HISTORY, json.encodeToString(current.take(8))) }
+        }
     }
 
     override suspend fun clearWallpaperHistory() = withContext(ioDispatcher) {
@@ -539,6 +577,14 @@ class UserPreferencesRepositoryImpl(
         prefs.edit { putBoolean(KEY_LIVE_VIDEO_ENABLED, enabled) }
     }
 
+    override suspend fun getLiveVideoManual(): Boolean = withContext(ioDispatcher) {
+        prefs.getBoolean(KEY_LIVE_VIDEO_MANUAL, false)
+    }
+
+    override suspend fun setLiveVideoManual(manual: Boolean) = withContext(ioDispatcher) {
+        prefs.edit { putBoolean(KEY_LIVE_VIDEO_MANUAL, manual) }
+    }
+
     override suspend fun getLiveStaticPath(): String? = withContext(ioDispatcher) {
         prefs.getString(KEY_LIVE_STATIC_PATH, null)
     }
@@ -553,6 +599,23 @@ class UserPreferencesRepositoryImpl(
         prefs.edit {
             if (packId.isNullOrBlank()) remove(KEY_ACTIVE_VIDEO_PACK) else putString(KEY_ACTIVE_VIDEO_PACK, packId)
         }
+    }
+
+    override suspend fun getReferencedMediaPaths(): Set<String> = withContext(ioDispatcher) {
+        val ids = linkedSetOf<String>()
+        ids.add(getActivePackId())
+        getAllPacks().forEach { ids.add(it.id) }
+        val result = HashSet<String>()
+        ids.forEach { id ->
+            val config = getWallpaperConfig(id)
+            config.rules.forEach { rule ->
+                if (rule.wallpaperId.value.isNotBlank()) result.add(rule.wallpaperId.value)
+            }
+            result.addAll(config.dailyRules.values)
+            result.addAll(config.fixedTimeRules.values)
+            result.addAll(config.temperatureRules.values)
+        }
+        result
     }
 
     override suspend fun getHomeSectionsOrder(): List<String> = withContext(ioDispatcher) {
@@ -572,7 +635,7 @@ class UserPreferencesRepositoryImpl(
         if (raw.isNullOrBlank()) return emptyMap()
         return runCatching {
             json.decodeFromString<Map<String, Int>>(raw)
-        }.getOrDefault(emptyMap())
+        }.onFailure { e -> android.util.Log.w("IRIS_PREFS", "jsonToIntMap corrupt: $raw", e) }.getOrDefault(emptyMap())
     }
 
     companion object {
@@ -615,6 +678,7 @@ class UserPreferencesRepositoryImpl(
         private const val KEY_GALLERY_BUCKET = "random_gallery_bucket"
         private const val KEY_LIVE_VIDEO_PATH = "live_video_path"
         private const val KEY_LIVE_VIDEO_ENABLED = "live_video_enabled"
+        private const val KEY_LIVE_VIDEO_MANUAL = "live_video_manual"
         private const val KEY_LIVE_STATIC_PATH = "live_static_path"
         private const val KEY_ACTIVE_VIDEO_PACK = "active_video_pack_id"
         private const val KEY_HOME_SECTIONS = "home_sections_order"

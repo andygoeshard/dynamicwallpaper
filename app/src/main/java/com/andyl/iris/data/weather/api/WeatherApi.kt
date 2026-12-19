@@ -1,12 +1,13 @@
 package com.andyl.iris.data.weather.api
 
-import android.util.Log
+import com.andyl.iris.domain.helper.DiagLog as Log
 import com.andyl.iris.data.weather.dto.WeatherResponseDto
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
 import io.ktor.client.statement.HttpResponse
+import kotlinx.coroutines.CancellationException
 
 class WeatherApi(
     private val client: HttpClient
@@ -31,6 +32,8 @@ class WeatherApi(
                 Log.e("IRIS_WEATHER_API", "Error ${response.status.value}: $error")
                 WeatherResponseDto()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("IRIS_WEATHER_API", "Failed to fetch weather", e)
             WeatherResponseDto()
@@ -59,6 +62,8 @@ class WeatherApi(
                 Log.e("IRIS_WEATHER_API", "Error ${response.status.value}: $error")
                 WeatherResponseDto()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("IRIS_WEATHER_API", "Failed to fetch forecast", e)
             WeatherResponseDto()

@@ -1,97 +1,60 @@
 package com.andyl.iris.data.imagesprovider.repository
 
-import android.content.ContentUris
 import android.content.Context
-import android.provider.MediaStore
+import com.andyl.iris.domain.helper.SniffedMediaKind
+import com.andyl.iris.domain.helper.isAnimatedImageUri
+import com.andyl.iris.domain.helper.sniffMediaKind
+import com.andyl.iris.domain.helper.isVideoUri
 import com.andyl.iris.domain.model.ImageResult
 import com.andyl.iris.domain.repository.LocalImageRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
+/**
+ * Lists media owned by Iris itself. User gallery media is picked through the
+ * Android system photo/file pickers, which don't require READ_MEDIA_*.
+ */
 class LocalImageRepositoryImpl(private val context: Context) : LocalImageRepository {
     override suspend fun getLocalImages(): List<ImageResult> = withContext(Dispatchers.IO) {
         val results = mutableListOf<ImageResult>()
 
-        // --- IMAGES ---
-        runCatching {
-            val imageProjection = arrayOf(
-                MediaStore.Images.Media._ID,
-                MediaStore.Images.Media.DISPLAY_NAME
-            )
-            context.contentResolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                imageProjection,
-                null,
-                null,
-                "${MediaStore.Images.Media.DATE_ADDED} DESC"
-            )?.use { cursor ->
-                val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                while (cursor.moveToNext()) {
-                    val id = cursor.getLong(idColumn)
-                    val contentUri = ContentUris.withAppendedId(
-                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                        id
-                    ).toString()
-                    results.add(
-                        ImageResult(
-                            id = "img_$id",
-                            urlSmall = contentUri,
-                            urlFull = contentUri,
-                            provider = "local",
-                            alt = "Local Image"
-                        )
-                    )
-                }
-            }
-        }.onFailure { it.printStackTrace() }
-
-        // --- VIDEOS (gallery) ---
-        runCatching {
-            val videoProjection = arrayOf(
-                MediaStore.Video.Media._ID,
-                MediaStore.Video.Media.DISPLAY_NAME
-            )
-            context.contentResolver.query(
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                videoProjection,
-                null,
-                null,
-                "${MediaStore.Video.Media.DATE_ADDED} DESC"
-            )?.use { cursor ->
-                val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
-                val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
-                while (cursor.moveToNext()) {
-                    val id = cursor.getLong(idColumn)
-                    val contentUri = ContentUris.withAppendedId(
-                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                        id
-                    ).toString()
-                    results.add(
-                        ImageResult(
-                            id = "vid_$id",
-                            urlSmall = contentUri,
-                            urlFull = contentUri,
-                            provider = "localvideo",
-                            alt = cursor.getString(nameColumn),
-                            isVideo = true
-                        )
-                    )
-                }
-            }
-        }.onFailure { it.printStackTrace() }
-
-        // --- VIDEOS (downloaded / included in app storage) ---
-        val dir = File(context.filesDir, "live_video")
-        if (dir.exists()) {
-            dir.walkTopDown()
-                .filter { it.isFile && it.extension.equals("mp4", ignoreCase = true) }
-                .forEach { file ->
+        // Images downloaded/created by Iris.
+        val wallpapersDir = File(context.filesDir, "wallpapers")
+        if (wallpapersDir.exists()) {
+            wallpapersDir.listFiles()
+                ?.filter { it.isFile }
+                ?.sortedByDescending { it.lastModified() }
+                ?.forEach { file ->
                     results.add(
                         ImageResult(
                             id = "file_${file.absolutePath}",
                             urlSmall = file.absolutePath,
                             urlFull = file.absolutePath,
+                            provider = "local",
+                            alt = file.name
+                        )
+                    )
+                }
+        }
+
+        // Videos / GIFs copied by Iris.
+        val videosDir = File(context.filesDir, "live_video")
+        if (videosDir.exists()) {
+            videosDir.listFiles()
+                ?.filter { it.isFile && !it.name.endsWith(".part") }
+                ?.sortedByDescending { it.lastModified() }
+                ?.forEach { file ->
+                    val path = file.absolutePath
+                    val sniffed = sniffMediaKind(context, path)
+                    val animated = isVideoUri(path) || isAnimatedImageUri(path) ||
+                        sniffed == SniffedMediaKind.VIDEO || sniffed == SniffedMediaKind.ANIMATED_IMAGE
+                    if (!animated) return@forEach
+                    results.add(
+                        ImageResult(
+                            id = "file_$path",
+                            urlSmall = path,
+                            urlFull = path,
                             provider = "localvideo",
                             alt = file.name,
                             isVideo = true

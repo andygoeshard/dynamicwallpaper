@@ -96,7 +96,7 @@ class ResolveWallpaperUseCaseTest {
 
     @Test
     fun dailyRuleOverridesWeatherRules() = runBlocking {
-        val today = java.time.LocalDate.now().dayOfWeek.name.lowercase()
+        val today = java.time.LocalDate.now().dayOfWeek.name.lowercase(java.util.Locale.ROOT)
         val weatherRule = WallpaperRule(Weather.Rain, TimeOfDay.DAY, WallpaperId("rain-day"))
         val config = config(
             rules = listOf(weatherRule),
@@ -115,6 +115,34 @@ class ResolveWallpaperUseCaseTest {
         val result = useCase(Weather.Clear, TimeOfDay.DAY, config, temperature = 25.0)
 
         assertEquals("temp-day", result.first().wallpaperId.value)
+    }
+
+
+    @Test
+    fun fixedTimeOverrideMatchesScheduledTimeEvenIfWorkerIsLate() = runBlocking {
+        val config = config(
+            fixed = mapOf(
+                "18:00-1" to "home-18",
+                "18:00-2" to "lock-18"
+            )
+        )
+
+        // The worker may run at 18:01 (Doze/standby), but the alarm passes the
+        // scheduled "18:00" as an override. Home/Lock pair must still match.
+        val result = useCase(Weather.Clear, TimeOfDay.NIGHT, config, null, "18:00")
+
+        assertEquals(2, result.size)
+        assertEquals(setOf("home-18", "lock-18"), result.map { it.wallpaperId.value }.toSet())
+    }
+
+    @Test
+    fun withoutOverrideFixedTimeUsesCurrentMinute() = runBlocking {
+        val config = config(fixed = mapOf("18:00" to "fixed-18"))
+        val result = useCase(Weather.Clear, TimeOfDay.NIGHT, config, null)
+        // Current minute is not 18:00 (unless the test runs exactly then).
+        if (java.time.LocalTime.now().withSecond(0).withNano(0) != java.time.LocalTime.of(18, 0)) {
+            assertTrue(result.none { it.wallpaperId.value == "fixed-18" })
+        }
     }
 
     @Test

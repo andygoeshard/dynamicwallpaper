@@ -10,7 +10,8 @@ interface ResolveWallpaperUseCase {
         weather: Weather?,
         timeOfDay: TimeOfDay,
         config: WallpaperConfig,
-        temperature: Double? = null
+        temperature: Double? = null,
+        fixedTimeOverride: String? = null
     ): List<WallpaperRule>
 }
 

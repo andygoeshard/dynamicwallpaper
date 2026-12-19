@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,11 +49,13 @@ import coil.size.Precision
 import coil.size.Size
 import com.andyl.iris.R
 import com.andyl.iris.domain.helper.isVideoUri
+import com.andyl.iris.domain.helper.VideoStorage
 import com.andyl.iris.domain.mapper.toKey
 import com.andyl.iris.domain.model.TimeOfDay
 import com.andyl.iris.domain.model.Weather
 import com.andyl.iris.ui.event.WallpaperEvent
 import com.andyl.iris.ui.state.DynamicWallpaperUiState
+import kotlinx.coroutines.launch
 
 @Composable
 fun SelectWallpaperButton(
@@ -65,6 +68,7 @@ fun SelectWallpaperButton(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     var pendingUri by remember { mutableStateOf<String?>(null) }
     var showTargetDialog by remember { mutableStateOf(false) }
@@ -88,11 +92,19 @@ fun SelectWallpaperButton(
                 context.contentResolver.takePersistableUriPermission(
                     it, Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
-                if (targetPredefined != null) {
-                    onEvent(WallpaperEvent.SetWallpaperRule(weather, timeOfDay, it.toString(), targetPredefined!!))
-                } else {
-                    pendingUri = it.toString()
-                    showTargetDialog = true
+                val preselectTarget = targetPredefined
+                scope.launch {
+                    val finalUri = VideoStorage.ruleMediaPath(context, it)
+                    if (preselectTarget != null) {
+                        onEvent(
+                            WallpaperEvent.SetWallpaperRule(
+                                weather, timeOfDay, finalUri, preselectTarget
+                            )
+                        )
+                    } else {
+                        pendingUri = finalUri
+                        showTargetDialog = true
+                    }
                 }
             } catch (e: Exception) { e.printStackTrace() }
         }

@@ -1,7 +1,6 @@
 package com.andyl.iris.data.wallpaper.repository
 
 import android.app.WallpaperManager
-import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -9,8 +8,9 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Typeface
-import android.provider.MediaStore
-import android.util.Log
+import android.net.Uri
+import android.provider.DocumentsContract
+import com.andyl.iris.domain.helper.DiagLog as Log
 import com.andyl.iris.domain.helper.LiveTarget
 import com.andyl.iris.domain.helper.LiveTargetStore
 import com.andyl.iris.domain.helper.isVideoUri
@@ -32,35 +32,68 @@ class WallpaperRepositoryImpl(
 
     private fun resolveGalleryUri(path: String): String {
         if (!path.startsWith("gallery://")) return path
-        val bucketId = overlayPrefs.getString("random_gallery_bucket", null)
-        val uris = mutableListOf<String>()
-        val projection = arrayOf(MediaStore.Images.Media._ID)
 
-        fun queryUris(selection: String?, selectionArgs: Array<String>?) {
-            context.contentResolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                selection,
-                selectionArgs,
-                null
-            )?.use { cursor ->
-                val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                while (cursor.moveToNext()) {
-                    uris.add(
-                        ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cursor.getLong(idColumn)).toString()
-                    )
+        // The user picks a folder with the system SAF picker, so no
+        // READ_MEDIA_* permission is needed.
+        val tree = overlayPrefs.getString("random_gallery_bucket", null)
+        if (!tree.isNullOrBlank() && tree.startsWith("content://")) {
+            randomImageFromTree(Uri.parse(tree))?.let { return it }
+        }
+        return randomAppImage() ?: path
+    }
+
+    private fun randomImageFromTree(treeUri: Uri): String? {
+        return try {
+            val images = mutableListOf<String>()
+            val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+
+            fun walk(parentId: String, depth: Int) {
+                if (depth > 6 || images.size >= 2000) return
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
+                context.contentResolver.query(
+                    childrenUri,
+                    arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME
+                    ),
+                    null, null, null
+                )?.use { c ->
+                    while (c.moveToNext() && images.size < 2000) {
+                        val id = c.getString(0) ?: continue
+                        val mime = c.getString(1)
+                        val name = c.getString(2)
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            walk(id, depth + 1)
+                        } else if (mime?.startsWith("image/") == true || isImageName(name)) {
+                            images.add(DocumentsContract.buildDocumentUriUsingTree(treeUri, id).toString())
+                        }
+                    }
                 }
             }
-        }
 
-        if (!bucketId.isNullOrBlank()) {
-            queryUris("${MediaStore.Images.Media.BUCKET_ID} = ?", arrayOf(bucketId))
+            walk(rootId, 0)
+            images.randomOrNull()
+        } catch (e: Exception) {
+            Log.e("IRIS_WALLPAPER", "randomImageFromTree failed", e)
+            null
         }
-        if (uris.isEmpty()) {
-            // Empty or unavailable album: fall back to all photos.
-            queryUris(null, null)
-        }
-        return if (uris.isEmpty()) path else uris.random()
+    }
+
+    private fun randomAppImage(): String? {
+        val dir = File(context.filesDir, "wallpapers")
+        val images = dir.listFiles()
+            ?.filter { it.isFile && isImageName(it.name) }
+            ?.map { it.absolutePath }
+            .orEmpty()
+        return images.randomOrNull()
+    }
+
+    private fun isImageName(name: String?): Boolean {
+        val lower = name?.lowercase(java.util.Locale.ROOT) ?: return false
+        return lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+            lower.endsWith(".png") || lower.endsWith(".webp") ||
+            lower.endsWith(".heic") || lower.endsWith(".heif")
     }
 
     override suspend fun applyWallpaper(
@@ -123,8 +156,11 @@ class WallpaperRepositoryImpl(
                 BitmapFactory.decodeStream(it, null, options)
             }
 
-            // Important: Manual crop needs full resolution if possible
-            options.inSampleSize = if (cropScale != null) 1 else calculateInSampleSize(options, screenWidth.toInt(), screenHeight.toInt())
+            // Manual crop: keep high res but cap to avoid OOM on 40MP photos (max 2048)
+            options.inSampleSize = if (cropScale != null) {
+                // Allow up to 2048 cap; 1 only if image already <2048, else 2
+                calculateInSampleSize(options, 2048, 2048).coerceAtMost(2).coerceAtLeast(1)
+            } else calculateInSampleSize(options, screenWidth.toInt(), screenHeight.toInt())
             options.inJustDecodeBounds = false
             options.inPreferredConfig = Bitmap.Config.ARGB_8888
 
@@ -163,11 +199,11 @@ class WallpaperRepositoryImpl(
                 // wallpaper shows this image instead of stale content.
                 LiveTargetStore.write(context, LiveTarget(isVideo = false, path = path))
 
-                // 5. CLEANUP
-                if (bitmapWithOverlay != originalBitmap) {
+                // 5. CLEANUP - avoid double recycle
+                if (finalBitmap !== originalBitmap) {
                     originalBitmap.recycle()
                 }
-                if (bitmapWithOverlay != finalBitmap) {
+                if (bitmapWithOverlay !== finalBitmap) {
                     finalBitmap.recycle()
                 }
                 bitmapWithOverlay.recycle()
@@ -234,10 +270,13 @@ class WallpaperRepositoryImpl(
                 }
             }
 
-            val options = BitmapFactory.Options().apply { 
-                inSampleSize = 1 
+            val options = BitmapFactory.Options().apply {
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
+            // Cap initial decode to avoid OOM on huge images (e.g. 40MP)
+            val boundOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            getInputStream().use { BitmapFactory.decodeStream(it, null, boundOpts) }
+            options.inSampleSize = calculateInSampleSize(boundOpts, 2048, 2048).coerceAtLeast(1)
             getInputStream().use { input ->
                 val original = BitmapFactory.decodeStream(input, null, options) ?: throw Exception("Decode fail")
                 val cropped = applyManualCrop(original, screenWidth, screenHeight, cropX, cropY, cropScale)

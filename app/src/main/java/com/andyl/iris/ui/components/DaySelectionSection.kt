@@ -15,11 +15,14 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -30,6 +33,8 @@ import com.andyl.iris.domain.model.TimeOfDay
 import com.andyl.iris.domain.model.Weather
 import com.andyl.iris.ui.event.WallpaperEvent
 import com.andyl.iris.ui.state.DynamicWallpaperUiState
+import com.andyl.iris.domain.helper.VideoStorage
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -39,6 +44,7 @@ fun DaySelectionSection(
     onNavigateToSearch: (Weather?, TimeOfDay?, String?, String?, String?) -> Unit = { _, _, _, _, _ -> }
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val days = remember { listOf("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday") }
 
     var selectedDayForPicker by remember { mutableStateOf<String?>(null) }
@@ -57,11 +63,19 @@ fun DaySelectionSection(
                 )
                 val day = selectedDayForPicker
                 if (day != null) {
-                    if (targetPredefined != null) {
-                        onEvent(WallpaperEvent.SetDailyWallpaper(context, day, it.toString(), targetPredefined!!))
-                    } else {
-                        pendingUri = it.toString()
-                        showTargetDialog = true
+                    val preselectTarget = targetPredefined
+                    scope.launch {
+                        val finalUri = VideoStorage.ruleMediaPath(context, it)
+                        if (preselectTarget != null) {
+                            onEvent(
+                                WallpaperEvent.SetDailyWallpaper(
+                                    context, day, finalUri, preselectTarget
+                                )
+                            )
+                        } else {
+                            pendingUri = finalUri
+                            showTargetDialog = true
+                        }
                     }
                 }
             } catch (e: Exception) { e.printStackTrace() }
@@ -115,6 +129,15 @@ fun DaySelectionSection(
                     onDeleteLock = { onEvent(WallpaperEvent.OnDeleteDayRule("$dayName-2")) },
                     onDeleteBoth = { onEvent(WallpaperEvent.OnDeleteDayRule(dayName)) }
                 )
+            }
+        }
+
+        if (state.dailyRules.isNotEmpty()) {
+            TextButton(
+                onClick = { onEvent(WallpaperEvent.OnClearRuleCategory("daily")) },
+                modifier = Modifier.align(Alignment.End)
+            ) {
+                Text(stringResource(R.string.clear_all_rules))
             }
         }
     }

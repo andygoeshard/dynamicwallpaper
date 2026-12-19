@@ -10,10 +10,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -77,7 +77,7 @@ fun AchievementsScreen(onBack: () -> Unit) {
         enabled = useWallpaperBackground
     ) {
         Scaffold(
-            modifier = Modifier.statusBarsPadding().navigationBarsPadding(),
+            contentWindowInsets = WindowInsets.safeDrawing,
             containerColor = Color.Transparent,
             topBar = {
                 TopAppBar(
@@ -262,7 +262,10 @@ private suspend fun loadAchievements(repository: UserPreferencesRepository): Lis
     val rulesCount = runCatching {
         val activeId = repository.getActivePackId()
         val config = repository.getWallpaperConfig(activeId)
-        config.rules.size + config.dailyRules.size + config.fixedTimeRules.size + config.temperatureRules.size
+        config.rules.count { it.wallpaperId.value.isNotBlank() } +
+            config.dailyRules.values.count { it.isNotBlank() } +
+            config.fixedTimeRules.values.count { it.isNotBlank() } +
+            config.temperatureRules.values.count { it.isNotBlank() }
     }.getOrDefault(0)
 
     val values = mapOf(

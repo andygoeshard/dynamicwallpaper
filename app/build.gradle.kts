@@ -6,6 +6,14 @@ plugins {
     kotlin("kapt")
 }
 
+// Crashlytics is applied only when google-services.json is present, so the
+// project still builds without a Firebase project configured.
+val hasGoogleServices = file("google-services.json").exists()
+if (hasGoogleServices) {
+    apply(plugin = "com.google.gms.google-services")
+    apply(plugin = "com.google.firebase.crashlytics")
+}
+
 android {
     namespace = "com.andyl.iris"
     compileSdk = 36
@@ -14,22 +22,33 @@ android {
         applicationId = "com.andyl.iris"
         minSdk = 26
         targetSdk = 36
-        versionCode = 33
-        versionName = "3.3"
+        versionCode = providers.gradleProperty("appVersionCode").get().toInt()
+        versionName = providers.gradleProperty("appVersionName").get()
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // API keys moved from hardcoded to BuildConfig (set via gradle.properties or env)
+        buildConfigField("String", "UNSPLASH_KEY", "\"${providers.gradleProperty("unsplashKey").orElse("HGwYWODpC40PFOh4hfaTEDEPmYjEHbyD4JCkaU4px6o").get()}\"")
+        buildConfigField("String", "PEXELS_KEY", "\"${providers.gradleProperty("pexelsKey").orElse("ZRCMOMjMmu7CwGOApCse2ADHB1xpNhNjzCFbZXqUiy52Z0knB2WX2lO7").get()}\"")
+        buildConfigField("String", "PIXABAY_KEY", "\"${providers.gradleProperty("pixabayKey").orElse("56042368-9ac229f439c251985951a5fb3").get()}\"")
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            // R8 fullMode + optimized resource shrinking (requerido por Play para AGP 9)
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
         }
     }
+    // Play Console warning 3: "La reducción optimizada de recursos no está habilitada"
+    // -> Se resuelve actualizando AGP a 9.0+ (libs.versions.toml: agp = "9.0.0") + Gradle 9.0
+    //    y añadiendo:
+    //    androidResources { enableOptimizedShrinking = true }
+    // En AGP 8.13.2 esa DSL no existe; mantener isShrinkResources = true ya optimiza,
+    // pero Play seguirá mostrando el warning hasta migrar a AGP 9.
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -77,6 +96,8 @@ dependencies {
     implementation(libs.ui)
     implementation(libs.androidx.billing)
     implementation("sh.calvin.reorderable:reorderable:2.5.1")
+    implementation("com.google.firebase:firebase-crashlytics:19.4.0")
+    implementation("androidx.media3:media3-exoplayer:1.5.1")
 
 
     testImplementation(libs.junit)

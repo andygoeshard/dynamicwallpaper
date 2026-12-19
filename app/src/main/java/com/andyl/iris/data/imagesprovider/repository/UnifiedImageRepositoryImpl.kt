@@ -1,6 +1,6 @@
 package com.andyl.iris.data.imagesprovider.repository
 
-import android.util.Log
+import com.andyl.iris.domain.helper.DiagLog as Log
 import com.andyl.iris.data.database.dao.ImageCacheDao
 import com.andyl.iris.data.database.entity.CachedImage
 import com.andyl.iris.data.imagesprovider.datasource.PexelsRemoteDataSource
@@ -28,7 +28,9 @@ class UnifiedImageRepositoryImpl(
         val cleanQuery = query.lowercase().trim()
         if (cleanQuery.isEmpty()) return Result.success(emptyList())
 
-        val localResults = cacheDao.getImagesByQuery(cleanQuery).map { it.toDomain() }
+        val localResults = cacheDao.getImagesByQuery(cleanQuery)
+            .map { it.toDomain() }
+            .distinctBy { it.id }
         
         if (!forceRefresh && localResults.size >= 80) {
             return Result.success(localResults.shuffled())
@@ -46,7 +48,21 @@ class UnifiedImageRepositoryImpl(
             val combined = interleave(uRes, pRes, pixRes)
 
             if (combined.isNotEmpty()) {
-                cacheDao.insertImages(combined.map { it.toEntity(cleanQuery) })
+                try {
+                    // No unique DB index exists on (query, imageId): remove the
+                    // previous copies first so repeated searches don't grow
+                    // duplicate cache rows forever.
+                    cacheDao.deleteByQueryAndIds(cleanQuery, combined.map { it.id })
+                    cacheDao.insertImages(combined.map { it.toEntity(cleanQuery) })
+                } catch (_: Exception) {
+                }
+                // Periodic cache eviction: keep DB bounded (avoid 10k+ rows)
+                try {
+                    if (cacheDao.getCacheCount() > 1000) {
+                        val expiry = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
+                        cacheDao.clearOldCache(expiry)
+                    }
+                } catch (_: Exception) {}
             }
             
             val finalResult = (combined + localResults)
@@ -58,7 +74,7 @@ class UnifiedImageRepositoryImpl(
     }
 
     override suspend fun getRandomImages(query: String, count: Int): Result<List<ImageResult>> {
-        return searchImages(query, forceRefresh = true)
+        return searchImages(query, forceRefresh = true).map { it.shuffled().take(count) }
     }
 
     private fun interleave(vararg lists: List<ImageResult>): List<ImageResult> {

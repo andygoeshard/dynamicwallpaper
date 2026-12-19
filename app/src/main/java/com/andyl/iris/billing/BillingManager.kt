@@ -2,7 +2,7 @@ package com.andyl.iris.billing
 
 import android.app.Activity
 import android.content.Context
-import android.util.Log
+import com.andyl.iris.domain.helper.DiagLog as Log
 import com.android.billingclient.api.AcknowledgePurchaseParams
 import com.android.billingclient.api.BillingClient
 import com.android.billingclient.api.BillingClientStateListener
@@ -127,7 +127,8 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
             .setProductList(productList)
             .build()
 
-        scope.launch {
+        var timeoutJob: Job? = null
+        timeoutJob = scope.launch {
             delay(5000)
             if (_productDetails.value.isEmpty()) {
                 Log.w(TAG, "Products not found after 5s")
@@ -136,6 +137,7 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
         }
 
         billingClient.queryProductDetailsAsync(params) { result, queryResult ->
+            timeoutJob?.cancel()
             if (result.responseCode == BillingClient.BillingResponseCode.OK) {
                 val details = queryResult.productDetailsList.orEmpty()
                 _productDetails.value = details
@@ -149,6 +151,7 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
     }
 
     fun queryExistingPurchases() {
+        if (!billingClient.isReady) return
         billingClient.queryPurchasesAsync(
             QueryPurchasesParams.newBuilder()
                 .setProductType(BillingClient.ProductType.SUBS)
@@ -195,12 +198,27 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
     override fun onPurchasesUpdated(result: BillingResult, purchases: List<Purchase>?) {
         when (result.responseCode) {
             BillingClient.BillingResponseCode.OK -> {
-                purchases?.forEach { purchase ->
-                    if (purchase.purchaseState == Purchase.PurchaseState.PURCHASED) {
-                        handlePurchase(purchase)
-                        _purchaseResult.value = PurchaseResult.Success
-                    }
+                val purchased = purchases.orEmpty().filter {
+                    it.purchaseState == Purchase.PurchaseState.PURCHASED
                 }
+                if (purchased.isNotEmpty()) {
+                    // Publish the new purchases right away so premium unlocks
+                    // immediately; acknowledgement happens in background.
+                    val merged = _activePurchases.value.filter { old ->
+                        purchased.none { it.purchaseToken == old.purchaseToken }
+                    } + purchased
+                    _activePurchases.value = merged
+                    purchased.forEach { handlePurchase(it) }
+                    _purchaseResult.value = PurchaseResult.Success
+                } else if (purchases.isNullOrEmpty()) {
+                    // OK with empty list can happen on ITEM_ALREADY_OWNED flow after query
+                    queryExistingPurchases()
+                }
+            }
+            BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED -> {
+                Log.d(TAG, "Item already owned, querying existing")
+                queryExistingPurchases()
+                _purchaseResult.value = PurchaseResult.Success
             }
             BillingClient.BillingResponseCode.USER_CANCELED -> {
                 Log.d(TAG, "Purchase cancelled by user")

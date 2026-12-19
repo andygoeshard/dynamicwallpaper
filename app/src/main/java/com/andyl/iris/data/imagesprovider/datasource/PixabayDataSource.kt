@@ -6,11 +6,11 @@ import io.ktor.client.call.body
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
 import io.ktor.client.statement.HttpResponse
-import android.util.Log
+import com.andyl.iris.domain.helper.DiagLog as Log
 
 class PixabayRemoteDataSource(private val client: HttpClient) {
 
-    private val API_KEY = "56042368-9ac229f439c251985951a5fb3"
+    private val API_KEY = com.andyl.iris.BuildConfig.PIXABAY_KEY
     private val BASE_URL = "https://pixabay.com/api"
 
     suspend fun searchPhotos(query: String, perPage: Int = 30): Result<PixabayResponse> = runCatching {

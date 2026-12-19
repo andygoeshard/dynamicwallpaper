@@ -2,6 +2,7 @@ package com.andyl.iris.ui.screen
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -69,7 +70,7 @@ fun WeatherForecastScreen(onBack: () -> Unit) {
         enabled = useWallpaperBackground
     ) {
     Scaffold(
-        modifier = Modifier.statusBarsPadding().navigationBarsPadding(),
+        contentWindowInsets = WindowInsets.safeDrawing,
         containerColor = Color.Transparent,
         topBar = {
             TopAppBar(

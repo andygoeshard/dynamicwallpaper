@@ -1,6 +1,6 @@
 package com.andyl.iris.data.time.datasource
 
-import android.util.Log
+import com.andyl.iris.domain.helper.DiagLog as Log
 import com.andyl.iris.domain.model.TimeOfDay
 import java.time.LocalTime
 

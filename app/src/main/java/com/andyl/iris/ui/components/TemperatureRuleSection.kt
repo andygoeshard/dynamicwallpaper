@@ -1,5 +1,8 @@
 package com.andyl.iris.ui.components
 
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -21,9 +24,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -31,8 +36,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -54,6 +64,8 @@ import com.andyl.iris.domain.model.TemperatureRange
 import com.andyl.iris.domain.model.TimeOfDay
 import com.andyl.iris.ui.event.WallpaperEvent
 import com.andyl.iris.ui.state.DynamicWallpaperUiState
+import com.andyl.iris.domain.helper.VideoStorage
+import kotlinx.coroutines.launch
 
 @Composable
 fun TemperatureRuleSection(
@@ -62,7 +74,6 @@ fun TemperatureRuleSection(
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
     onEvent: (WallpaperEvent) -> Unit,
-    onNavigateToSearch: (com.andyl.iris.domain.model.Weather?, com.andyl.iris.domain.model.TimeOfDay?, String?, String?, String?) -> Unit,
     onUpsellClick: () -> Unit = {}
 ) {
     Column {
@@ -91,9 +102,17 @@ fun TemperatureRuleSection(
                         tempRange = tempRange,
                         state = state,
                         times = times,
-                        onEvent = onEvent,
-                        onNavigateToSearch = onNavigateToSearch
+                        onEvent = onEvent
                     )
+                }
+
+                if (state.temperatureRules.isNotEmpty()) {
+                    TextButton(
+                        onClick = { onEvent(WallpaperEvent.OnClearRuleCategory("temperature")) },
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text(stringResource(R.string.clear_all_rules))
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -107,8 +126,7 @@ private fun TemperatureRangeCard(
     tempRange: TemperatureRange,
     state: DynamicWallpaperUiState,
     times: List<Pair<TimeOfDay, String>>,
-    onEvent: (WallpaperEvent) -> Unit,
-    onNavigateToSearch: (com.andyl.iris.domain.model.Weather?, com.andyl.iris.domain.model.TimeOfDay?, String?, String?, String?) -> Unit
+    onEvent: (WallpaperEvent) -> Unit
 ) {
     val emoji = when (tempRange) {
         TemperatureRange.FREEZING -> "\u2744\uFE0F"
@@ -150,7 +168,6 @@ private fun TemperatureRangeCard(
                         label = label,
                         state = state,
                         onEvent = onEvent,
-                        onNavigateToSearch = onNavigateToSearch,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -166,7 +183,6 @@ private fun TempSlotButton(
     label: String,
     state: DynamicWallpaperUiState,
     onEvent: (WallpaperEvent) -> Unit,
-    onNavigateToSearch: (com.andyl.iris.domain.model.Weather?, com.andyl.iris.domain.model.TimeOfDay?, String?, String?, String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val keyBoth = "${tempRange.name}-${timeOfDay.name}"
@@ -178,6 +194,44 @@ private fun TempSlotButton(
     val uriLock = state.temperatureRules[keyLock]
 
     val hasAnyImage = !uriBoth.isNullOrEmpty() || !uriHome.isNullOrEmpty() || !uriLock.isNullOrEmpty()
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pendingUri by remember { mutableStateOf<String?>(null) }
+    var pendingTarget by remember { mutableStateOf<Int?>(null) }
+    var showTargetDialog by remember { mutableStateOf(false) }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    it, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+            val target = pendingTarget
+            scope.launch {
+                val finalUri = VideoStorage.ruleMediaPath(context, it)
+                if (target != null) {
+                    onEvent(
+                        WallpaperEvent.SetTemperatureRule(
+                            tempRange.name, timeOfDay.name, finalUri, target
+                        )
+                    )
+                } else {
+                    pendingUri = finalUri
+                    showTargetDialog = true
+                }
+            }
+        }
+    }
+
+    fun openPicker(target: Int?) {
+        pendingTarget = target
+        pendingUri = null
+        showTargetDialog = false
+        picker.launch(arrayOf("*/*"))
+    }
 
     OutlinedCard(
         modifier = modifier.height(90.dp),
@@ -194,35 +248,66 @@ private fun TempSlotButton(
             when {
                 !uriBoth.isNullOrEmpty() -> {
                     Box(Modifier.fillMaxSize().clickable {
-                        onNavigateToSearch(null, timeOfDay, null, null, label)
+                        openPicker(null)
                     }) {
                         TempPreviewImage(uri = uriBoth)
+                        TempDeleteBadge(
+                            modifier = Modifier.align(Alignment.TopEnd).padding(2.dp)
+                        ) {
+                            onEvent(
+                                WallpaperEvent.OnDeleteTemperatureRule(
+                                    tempRange.name, timeOfDay.name, 3
+                                )
+                            )
+                        }
                     }
                 }
                 hasAnyImage -> {
                     Column(modifier = Modifier.fillMaxSize()) {
                         Box(modifier = Modifier.weight(1f).fillMaxWidth().clickable {
-                            onNavigateToSearch(null, timeOfDay, null, null, "$label (H)")
+                            openPicker(1)
                         }) {
                             TempPreviewImage(
                                 uri = uriHome,
                                 modifier = Modifier.fillMaxSize().alpha(if (uriHome == null) 0.5f else 1f)
                             )
+                            if (uriHome != null) {
+                                TempDeleteBadge(
+                                    modifier = Modifier.align(Alignment.TopEnd).padding(2.dp)
+                                ) {
+                                    onEvent(
+                                        WallpaperEvent.OnDeleteTemperatureRule(
+                                            tempRange.name, timeOfDay.name, 1
+                                        )
+                                    )
+                                }
+                            }
                         }
                         Spacer(modifier = Modifier.height(2.dp).background(Color.Black.copy(0.2f)))
                         Box(modifier = Modifier.weight(1f).fillMaxWidth().clickable {
-                            onNavigateToSearch(null, timeOfDay, null, null, "$label (L)")
+                            openPicker(2)
                         }) {
                             TempPreviewImage(
                                 uri = uriLock,
                                 modifier = Modifier.fillMaxSize().alpha(if (uriLock == null) 0.5f else 1f)
                             )
+                            if (uriLock != null) {
+                                TempDeleteBadge(
+                                    modifier = Modifier.align(Alignment.TopEnd).padding(2.dp)
+                                ) {
+                                    onEvent(
+                                        WallpaperEvent.OnDeleteTemperatureRule(
+                                            tempRange.name, timeOfDay.name, 2
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
                 }
                 else -> {
                     Box(modifier = Modifier.fillMaxSize().clickable {
-                        onNavigateToSearch(null, timeOfDay, null, null, label)
+                        openPicker(null)
                     }, contentAlignment = Alignment.Center) {
                         Icon(Icons.Default.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                     }
@@ -252,6 +337,44 @@ private fun TempSlotButton(
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
+
+    if (showTargetDialog) {
+        WallpaperTargetDialog(
+            onDismiss = { showTargetDialog = false },
+            onConfirm = { target ->
+                pendingUri?.let { uri ->
+                    onEvent(
+                        WallpaperEvent.SetTemperatureRule(
+                            tempRange.name, timeOfDay.name, uri, target
+                        )
+                    )
+                }
+                showTargetDialog = false
+                pendingUri = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun TempDeleteBadge(
+    modifier: Modifier = Modifier,
+    onDelete: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .size(20.dp)
+            .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+            .clickable(onClick = onDelete),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Default.Clear,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(12.dp)
+        )
     }
 }
 

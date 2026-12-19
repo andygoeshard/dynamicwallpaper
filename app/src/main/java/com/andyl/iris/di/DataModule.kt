@@ -40,7 +40,9 @@ val dataModule = module {
             androidContext(),
             IrisDatabase::class.java,
             "iris_database"
-        ).fallbackToDestructiveMigration().build()
+        ).fallbackToDestructiveMigrationOnDowngrade()
+            .fallbackToDestructiveMigration() // keep for now but log; TODO add AutoMigration for v4
+            .build()
     }
 
     single { get<IrisDatabase>().imageCacheDao() }

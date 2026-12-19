@@ -26,7 +26,14 @@ object LiveTargetStore {
             return
         }
         try {
-            file.writeText("${if (target.isVideo) "video" else "image"}\n${target.path}")
+            // Write to a temp file and rename so the service (other process)
+            // never reads a half-written target while switching image<->video.
+            val tmp = File(context.filesDir, "$FILE_NAME.tmp")
+            tmp.writeText("${if (target.isVideo) "video" else "image"}\n${target.path}")
+            if (!tmp.renameTo(file)) {
+                file.writeText(tmp.readText())
+                tmp.delete()
+            }
         } catch (_: Exception) {
         }
     }

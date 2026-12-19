@@ -1,8 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <style name="Theme.IrisWallpaper" parent="android:Theme.Material.NoActionBar">
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Tema base para edge-to-edge (Android 15 / SDK 35+).
+         No fijar statusBarColor / navigationBarColor aquí: enableEdgeToEdge() + WindowInsets
+         los gestiona. Declarar colores ahí es lo que Play marca como obsoleto. -->
+    <style name="Theme.IrisWallpaper" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/black</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowActionBar">false</item>
+        <!-- Obligatorio para enforcement edge-to-edge en SDK 35: no opt-out -->
+        <item name="android:windowOptOutEdgeToEdgeEnforcement" tools:targetApi="35">false</item>
+        <!-- Evita que el sistema aplique scrim/contraste forzado; lo controlamos con WindowInsetsController -->
+        <item name="android:enforceStatusBarContrast" tools:targetApi="29">false</item>
+        <item name="android:enforceNavigationBarContrast" tools:targetApi="29">false</item>
     </style>
 </resources>

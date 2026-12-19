@@ -24,6 +24,10 @@ data class SearchUiState(
     val showPackSelectionDialog: Boolean = false,
     val availablePacks: List<PackInfo> = emptyList(),
 
+    // After choosing a target pack, ask whether to merge or replace its rules.
+    val pendingTargetPackId: String? = null,
+    val showInstallModeDialog: Boolean = false,
+
     val favorites: List<FavoriteImage> = emptyList(),
     val localImages: List<ImageResult> = emptyList(),
     val currentTab: Int = 2, // 0: Local, 1: Favorites, 2: Packs, 3: Search Results

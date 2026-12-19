@@ -36,12 +36,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.andyl.iris.R
 import com.andyl.iris.domain.helper.LiveTarget
+import com.andyl.iris.domain.helper.VideoStorage
+import com.andyl.iris.domain.helper.DiagLog as Log
+import com.andyl.iris.domain.helper.CrashReporter
 import com.andyl.iris.domain.helper.LiveTargetStore
 import com.andyl.iris.domain.repository.UserPreferencesRepository
 import com.andyl.iris.service.IrisLiveWallpaperService
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
-import java.io.File
 
 @Composable
 fun LocalVideosSection(
@@ -50,6 +52,7 @@ fun LocalVideosSection(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val errorMessage = stringResource(R.string.local_videos_error)
     val scope = rememberCoroutineScope()
     val preferencesRepository = koinInject<UserPreferencesRepository>()
 
@@ -62,37 +65,38 @@ fun LocalVideosSection(
                     type = "*/*"
                     putExtra(
                         Intent.EXTRA_MIME_TYPES,
-                        arrayOf("video/*", "image/gif", "image/webp")
+                        arrayOf(
+                            "video/*", "image/gif", "image/webp",
+                            "application/octet-stream", "application/mp4"
+                        )
                     )
                 }
             }
         }
     ) { uri ->
         uri?.let {
+            val sourceUri = it.toString()
             scope.launch {
                 runCatching {
-                    val dir = File(context.filesDir, "live_video").apply { mkdirs() }
-                    // Keep the original extension (gifs picked here would
-                    // otherwise be misnamed .mp4).
-                    val ext = context.contentResolver.query(
-                        it, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null
-                    )?.use { c ->
-                        if (c.moveToFirst()) {
-                            c.getString(0)?.substringAfterLast('.', "")?.lowercase()?.take(5)
-                        } else null
-                    }
-                    val out = File(dir, "custom_${System.currentTimeMillis()}.${ext?.ifEmpty { null } ?: "mp4"}")
-                    context.contentResolver.openInputStream(it)?.use { input ->
-                        out.outputStream().use { o -> input.copyTo(o) }
-                    } ?: throw Exception(context.getString(R.string.local_videos_error))
-                    preferencesRepository.setLiveVideoPath(out.absolutePath)
+                    val path = VideoStorage.copyPickedVideo(context, it, "custom")
+                        ?: throw Exception(errorMessage)
+                    Log.i("LIVE_VIDEO_PICK", "Picked video copied: $sourceUri -> $path")
+                    preferencesRepository.setLiveVideoPath(path)
                     preferencesRepository.setLiveVideoEnabled(true)
+                    preferencesRepository.setLiveVideoManual(true)
                     preferencesRepository.setActiveVideoPackId(null)
-                    LiveTargetStore.write(context, LiveTarget(isVideo = true, path = out.absolutePath))
-                    onVideoApplied?.invoke(out.absolutePath)
+                    LiveTargetStore.write(context, LiveTarget(isVideo = true, path = path))
+                    onVideoApplied?.invoke(path)
                     openLiveWallpaperPicker(context)
                 }.onFailure { e ->
-                    onError(e.message ?: context.getString(R.string.local_videos_error))
+                    Log.e("LIVE_VIDEO_PICK", "Failed to copy picked video $sourceUri", e)
+                    CrashReporter.notifyIssue(
+                        context,
+                        "VIDEO_PICK",
+                        "Failed to copy picked video uri=$sourceUri: ${e.message}",
+                        e
+                    )
+                    onError(e.message ?: errorMessage)
                 }
             }
         }

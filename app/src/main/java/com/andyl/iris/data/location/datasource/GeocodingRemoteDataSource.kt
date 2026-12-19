@@ -1,6 +1,6 @@
 package com.andyl.iris.data.location.datasource
 
-import android.util.Log
+import com.andyl.iris.domain.helper.DiagLog as Log
 import com.andyl.iris.data.location.dto.GeocodingResponse
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body

@@ -35,6 +35,8 @@ fun PremiumUpsellSheet(
     val purchaseResult by billingManager.purchaseResult.collectAsState()
     val productsLoadFailed by billingManager.productsLoadFailed.collectAsState()
     val context = LocalContext.current
+    val purchaseErrorText = stringResource(R.string.billing_purchase_error)
+    val activityErrorText = stringResource(R.string.billing_error_activity)
     var showPostPurchase by remember { mutableStateOf(false) }
 
     LaunchedEffect(purchaseResult) {
@@ -47,7 +49,7 @@ fun PremiumUpsellSheet(
                 billingManager.resetPurchaseResult()
             }
             is BillingManager.PurchaseResult.Error -> {
-                Toast.makeText(context, context.getString(R.string.billing_purchase_error), Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, purchaseErrorText, Toast.LENGTH_SHORT).show()
                 billingManager.resetPurchaseResult()
             }
             is BillingManager.PurchaseResult.None -> {}
@@ -148,7 +150,7 @@ fun PremiumUpsellSheet(
                         if (activity != null) {
                             billingManager.launchBillingFlow(activity, details)
                         } else {
-                            Toast.makeText(context, context.getString(R.string.billing_error_activity), Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, activityErrorText, Toast.LENGTH_SHORT).show()
                         }
                     },
                     modifier = Modifier.fillMaxWidth()
@@ -172,7 +174,7 @@ fun PremiumUpsellSheet(
                         if (activity != null) {
                             billingManager.launchBillingFlow(activity, details)
                         } else {
-                            Toast.makeText(context, context.getString(R.string.billing_error_activity), Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, activityErrorText, Toast.LENGTH_SHORT).show()
                         }
                     },
                     modifier = Modifier.fillMaxWidth()

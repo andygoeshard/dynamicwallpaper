@@ -1,6 +1,6 @@
 package com.andyl.iris.data.weather.repository
 
-import android.util.Log
+import com.andyl.iris.domain.helper.DiagLog as Log
 import com.andyl.iris.data.weather.api.WeatherApi
 import com.andyl.iris.domain.mapper.toDomain
 import com.andyl.iris.domain.mapper.weatherCodeToWeather
@@ -9,6 +9,7 @@ import com.andyl.iris.domain.model.GeoLocation
 import com.andyl.iris.domain.model.Weather
 import com.andyl.iris.domain.repository.WeatherInfo
 import com.andyl.iris.domain.repository.WeatherRepository
+import kotlinx.coroutines.CancellationException
 
 class WeatherRepositoryImpl(
     private val api: WeatherApi
@@ -26,8 +27,8 @@ class WeatherRepositoryImpl(
 
             val current = response.currentWeather
             if (current == null) {
-                Log.w("IRIS_WEATHER", "Weather response empty, defaulting to Cloudy")
-                return WeatherInfo(Weather.Cloudy)
+                Log.w("IRIS_WEATHER", "Weather response empty, throwing to allow fallback")
+                throw IllegalStateException("Empty weather response")
             }
 
             val domainWeather = current.toDomain()
@@ -44,7 +45,7 @@ class WeatherRepositoryImpl(
             )
         } catch (e: Exception) {
             Log.e("IRIS_WEATHER", "❌ Failed to fetch weather", e)
-            WeatherInfo(Weather.Cloudy)
+            throw e
         }
     }
 
@@ -73,6 +74,8 @@ class WeatherRepositoryImpl(
                     precipitationProbability = daily.precipitationProbabilityMax?.getOrNull(index)
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("IRIS_WEATHER", "❌ Failed to fetch forecast", e)
             emptyList()

@@ -88,17 +88,23 @@ fun VideoWallpaperThumbnail(
     val context = LocalContext.current
     LaunchedEffect(uri) {
         frame = withContext(Dispatchers.IO) {
-            runCatching {
-                val retriever = android.media.MediaMetadataRetriever()
+            var retriever: android.media.MediaMetadataRetriever? = null
+            try {
+                retriever = android.media.MediaMetadataRetriever()
                 if (uri.startsWith("content://")) {
                     retriever.setDataSource(context, android.net.Uri.parse(uri))
                 } else {
-                    retriever.setDataSource(uri)
+                    retriever.setDataSource(uri.removePrefix("file://"))
                 }
-                val bmp = retriever.getFrameAtTime(1_000_000, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                retriever.release()
-                bmp
-            }.getOrNull()
+                retriever.getFrameAtTime(
+                    1_000_000,
+                    android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                )
+            } catch (_: Exception) {
+                null
+            } finally {
+                try { retriever?.release() } catch (_: Exception) {}
+            }
         }
     }
     Box(modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant)) {

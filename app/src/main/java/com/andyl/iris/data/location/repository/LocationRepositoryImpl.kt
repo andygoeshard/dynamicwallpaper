@@ -1,12 +1,13 @@
 package com.andyl.iris.data.location.repository
 
-import android.util.Log
+import com.andyl.iris.domain.helper.DiagLog as Log
 import com.andyl.iris.data.location.datasource.AndroidLocationDataSource
 import com.andyl.iris.data.location.datasource.GeocodingRemoteDataSource
 import com.andyl.iris.domain.model.CityResult
 import com.andyl.iris.domain.model.GeoLocation
 import com.andyl.iris.domain.repository.LocationRepository
 import com.andyl.iris.domain.repository.UserPreferencesRepository
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
 
 class LocationRepositoryImpl(
@@ -15,7 +16,9 @@ class LocationRepositoryImpl(
     private val preferencesRepository: UserPreferencesRepository
 ) : LocationRepository {
 
+    @Volatile
     private var cachedGpsLocation: GeoLocation? = null
+    @Volatile
     private var lastGpsFetchTime: Long = 0
     private val GPS_CACHE_DURATION = TimeUnit.MINUTES.toMillis(60)
 
@@ -34,6 +37,8 @@ class LocationRepositoryImpl(
             kotlinx.coroutines.withTimeout(5000) {
                 dataSource.getLastKnownLocation()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("LocationRepo", "Location fetch timeout or error, using last known", e)
             preferencesRepository.getLastLocation() ?: GeoLocation(-34.6037, -58.3816)
